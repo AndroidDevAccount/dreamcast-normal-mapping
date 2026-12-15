@@ -24,15 +24,16 @@ build/sector9-encounter-test.elf: build/main-encounter-test.o
 build/sector9-world-test.elf: build/main-world-test.o
 	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 .PHONY: all
+LAB_LDFLAGS = -Wl,--wrap=pvr_sync_reg_buffer
 build/hardware-lab.o: hardware_lab.c main.c $(HEADERS)
 	$(KOS_CC) $(KOS_CFLAGS) -Wno-unused-function -c $< -o $@
 build/sector9-hardware-lab.elf: build/hardware-lab.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(LAB_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/hardware-lab-test.o: hardware_lab.c main.c $(HEADERS)
 	$(KOS_CC) $(KOS_CFLAGS) -Wno-unused-function -DS9_LABTEST=1 -c $< -o $@
 build/sector9-hardware-lab-test.elf: build/hardware-lab-test.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(LAB_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/hardware-lava-test.o: hardware_lab.c main.c $(HEADERS)
 	$(KOS_CC) $(KOS_CFLAGS) -Wno-unused-function -DS9_LABTEST=1 -DS9_LAVATEST=1 -c $< -o $@
 build/sector9-lava-test.elf: build/hardware-lava-test.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(LAB_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)

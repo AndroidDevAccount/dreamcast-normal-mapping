@@ -47,6 +47,20 @@ static const char *lab_names[]={
 static const uint16_t lab_events[]={ASIC_EVT_PVR_OPB_OUTOFMEM,ASIC_EVT_PVR_ISP_OUTOFMEM,ASIC_EVT_PVR_TA_INPUT_ERR,ASIC_EVT_PVR_TA_INPUT_OVERFLOW,ASIC_EVT_PVR_STRIP_HALT,ASIC_EVT_PVR_PARAM_OUTOFMEM};
 static const char *const lab_event_names[]={"OPB OUT OF MEMORY","ISP OUT OF MEMORY","TA INPUT ERROR","TA INPUT OVERFLOW","STRIP HALT","PARAM OUT OF MEMORY"};
 static asic_evt_handler_entry_t lab_old_handlers[6];
+/* KOS's pvr_sync_reg_buffer() writes PVR_TA_OPB_END before PVR_TA_INIT_GO.
+ * When flipping from buffer 1 (0x6xxxxx) back to buffer 0 (0x2xxxxx), real
+ * PowerVR2 silicon briefly compares old TA_NEXT_OPB >= new TA_OL_LIMIT and
+ * latches SB_ISTERR bit 3 (OPB_OUTOFMEM) before TA_INIT_GO reloads TA_NEXT_OPB.
+ * Clear only a latch introduced during that register swap; keep genuine faults. */
+extern void __real_pvr_sync_reg_buffer(void);
+void __wrap_pvr_sync_reg_buffer(void){
+    int irq=irq_disable();
+    uint32_t opb_bit=1u<<(ASIC_EVT_PVR_OPB_OUTOFMEM&0xff);
+    uint32_t was_set=(*(volatile uint32_t*)ASIC_ACK_C)&opb_bit;
+    __real_pvr_sync_reg_buffer();
+    if(!was_set){*(volatile uint32_t*)ASIC_ACK_C=opb_bit;(void)(*(volatile uint32_t*)ASIC_ACK_C);}
+    irq_restore(irq);
+}
 typedef struct {char path[104];uint32_t bytes,whole,payload;} FileCheck;
 static FileCheck lab_files[512];static int lab_file_count;
 static uint32_t fnv(const void *data,size_t bytes){const uint8_t *p=data;uint32_t h=2166136261u;while(bytes--)h=(h^*p++)*16777619u;return h;}
@@ -84,9 +98,9 @@ static void software_rect(int x,int y,int w,int h,uint16_t colour){
 }
 static void draw_software_menu(void){
     cpu_page^=640*480*2;vid_set_vram(cpu_page);
-    vid_clear(6,11,17);software_text(22,16,"SECTOR 9 / HARDWARE LAB R5 / EXIT CONFIRM",0x9f7b);
+    vid_clear(6,11,17);software_text(22,26,"SECTOR 9 / HARDWARE LAB R5 / EXIT CONFIRM",0x9f7b);
     uint16_t box_bg=lab_menu_alert?0x9021:0x10a4,box_border=lab_menu_alert?0xffe0:0x4390;
-    software_rect(16,40,608,48,box_border);software_rect(18,42,604,44,box_bg);
+    software_rect(16,48,608,48,box_border);software_rect(18,50,604,44,box_bg);
     char heading[80],detail[80];
     if(lab_checking){
         snprintf(heading,sizeof(heading),"CHECKING DISC: %d / %d - START CANCELS",lab_check_index,lab_file_count);
@@ -98,15 +112,15 @@ static void draw_software_menu(void){
         snprintf(heading,sizeof(heading),"%s",lab_menu_status[0]?lab_menu_status:"SELECT A TEST WITH THE D-PAD, THEN PRESS A.");
         snprintf(detail,sizeof(detail),"%s",lab_menu_detail[0]?lab_menu_detail:"START IN ANY 3D TEST OPENS AN EXIT PROMPT.");
     }
-    software_text(24,44,heading,lab_menu_alert?0xffe0:0xffff);
-    software_text(24,66,detail,lab_menu_alert?0xffff:0x9f7b);
-    int first=lab_choice>10?lab_choice-10:0;for(int row=0;row<11&&first+row<LAB_TEST_COUNT;row++){int i=first+row;char line[70];snprintf(line,sizeof(line),"%c %02d %s",lab_choice==i?'>':' ',i,lab_names[i]);software_text(22,94+row*22,line,lab_choice==i?0xffff:0x8cb3);}
-    software_text(22,342,first?"SCROLL UP FOR ISOLATION TESTS 00-12":"SCROLL DOWN FOR FULL SCENE TESTS 13-17",0x8cb3);
+    software_text(24,52,heading,lab_menu_alert?0xffe0:0xffff);
+    software_text(24,74,detail,lab_menu_alert?0xffff:0x9f7b);
+    int first=lab_choice>10?lab_choice-10:0;for(int row=0;row<11&&first+row<LAB_TEST_COUNT;row++){int i=first+row;char line[70];snprintf(line,sizeof(line),"%c %02d %s",lab_choice==i?'>':' ',i,lab_names[i]);software_text(22,102+row*22,line,lab_choice==i?0xffff:0x8cb3);}
+    software_text(22,350,first?"SCROLL UP FOR ISOLATION TESTS 00-12":"SCROLL DOWN FOR FULL SCENE TESTS 13-17",0x8cb3);
     char status[100];int any_gpu=(lab_stats.opb_errors|lab_stats.isp_errors|lab_stats.ta_errors|lab_stats.strip_errors|lab_param_errors)!=0;
-    snprintf(status,sizeof(status),"GPU ERR OPB:%lu ISP:%lu TA:%lu STRIP:%lu PRM:%lu",(unsigned long)lab_stats.opb_errors,(unsigned long)lab_stats.isp_errors,(unsigned long)lab_stats.ta_errors,(unsigned long)lab_stats.strip_errors,(unsigned long)lab_param_errors);software_text(22,370,status,any_gpu?0xf9a6:0xfdcf);
+    snprintf(status,sizeof(status),"GPU ERR OPB:%lu ISP:%lu TA:%lu STRIP:%lu PRM:%lu",(unsigned long)lab_stats.opb_errors,(unsigned long)lab_stats.isp_errors,(unsigned long)lab_stats.ta_errors,(unsigned long)lab_stats.strip_errors,(unsigned long)lab_param_errors);software_text(22,376,status,any_gpu?0xf9a6:0xfdcf);
     int any_sys=(lab_stats.file_failures|lab_stats.ram_errors|lab_stats.fatal_error)!=0;
-    snprintf(status,sizeof(status),"CD:%lu FAIL:%lu RAM:%lu FATAL:%lu BTN:%04lX",(unsigned long)lab_stats.file_checks,(unsigned long)lab_stats.file_failures,(unsigned long)lab_stats.ram_errors,(unsigned long)lab_stats.fatal_error,(unsigned long)(lab_buttons&0xffff));software_text(22,394,status,any_sys?0xf9a6:0xbdf7);
-    software_text(22,420,"D-PAD SELECT / A RUN / START OPENS EXIT PROMPT",0xbdf7);
+    snprintf(status,sizeof(status),"CD:%lu FAIL:%lu RAM:%lu FATAL:%lu BTN:%04lX",(unsigned long)lab_stats.file_checks,(unsigned long)lab_stats.file_failures,(unsigned long)lab_stats.ram_errors,(unsigned long)lab_stats.fatal_error,(unsigned long)(lab_buttons&0xffff));software_text(22,400,status,any_sys?0xf9a6:0xbdf7);
+    software_text(22,426,"D-PAD SELECT / A RUN / START OPENS EXIT PROMPT",0xbdf7);
     vid_waitvbl();vid_set_start(cpu_page);
 }
 static void init_headers(void){

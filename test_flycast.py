@@ -6,7 +6,7 @@ import ctypes,struct,re,json,time,subprocess,argparse,shutil,hashlib
 from ctypes import wintypes
 from PIL import Image,ImageChops,ImageStat
 ROOT=Path(__file__).resolve().parent
-p=argparse.ArgumentParser();p.add_argument('--release',action='store_true');p.add_argument('--tour',action='store_true');p.add_argument('--encounter',action='store_true');p.add_argument('--world',action='store_true');p.add_argument('--lab',action='store_true');p.add_argument('--interpreter',action='store_true');p.add_argument('--show',action='store_true');p.add_argument('--timeout',type=int,default=240);p.add_argument('--revision',choices=('r4','r5'),default='r4');p.add_argument('--lava',action='store_true');p.add_argument('--opengl',action='store_true');p.add_argument('--edition',choices=('r5-small-pores','r5-basalt','r5-colored','r5-face','r5-controls'))
+p=argparse.ArgumentParser();p.add_argument('--release',action='store_true');p.add_argument('--tour',action='store_true');p.add_argument('--encounter',action='store_true');p.add_argument('--world',action='store_true');p.add_argument('--lab',action='store_true');p.add_argument('--interpreter',action='store_true');p.add_argument('--show',action='store_true');p.add_argument('--timeout',type=int,default=240);p.add_argument('--revision',choices=('r4','r5'),default='r4');p.add_argument('--lava',action='store_true');p.add_argument('--opengl',action='store_true');p.add_argument('--edition',choices=('r5-small-pores','r5-basalt','r5-colored','r5-face','r5-controls'));p.add_argument('--strict',action='store_true',help='Require strict Flycast build with pvr.StrictTAValidation=yes');p.add_argument('--stock',action='store_true',help='Force stock tools/flycast.exe without strict TA validation')
 p.add_argument('--controls', type=Path, metavar='CDI', help='Exercise menu and exit controls on the interactive hardware lab disc, using its sibling ELF')
 a=p.parse_args()
 if a.controls:
@@ -20,13 +20,22 @@ STATE=ROOT/(f'lab-{R}-interpreter-state' if a.lab and a.interpreter else f'lab-{
 if a.edition:
     assert a.lab and R=='r5' and (a.lava or a.release or a.edition=='r5-controls')
     STATE=ROOT/f'{"lava" if a.lava else "lab"}-{a.edition}-{"interpreter" if a.interpreter else "test"}-state';STATE.mkdir(exist_ok=True)
-EXE=ROOT/'tools/flycast.exe';ELF=ROOT/('build/sector9.elf' if a.release else 'build/sector9-test.elf')
+STRICT_EXE=ROOT/'tools/flycast-strict/flycast.exe'
+USE_STRICT=(not a.stock) and (a.strict or STRICT_EXE.exists())
+if a.strict and not STRICT_EXE.exists():
+    p.error(f'Strict Flycast binary not found at {STRICT_EXE}; run build-flycast-strict.ps1 first')
+SRC_EXE=STRICT_EXE if USE_STRICT else ROOT/'tools/flycast.exe'
+def sync_exe(dst):
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    if not dst.exists() or dst.stat().st_size!=SRC_EXE.stat().st_size or dst.stat().st_mtime<SRC_EXE.stat().st_mtime:
+        shutil.copy2(SRC_EXE,dst)
+EXE=SRC_EXE;ELF=ROOT/('build/sector9.elf' if a.release else 'build/sector9-test.elf')
 if a.tour:ELF=ROOT/'build/sector9-tour.elf'
 if a.encounter:ELF=ROOT/'build/sector9-encounter-test.elf'
 if a.world:ELF=ROOT/'build/sector9-world-test.elf'
 if a.lab:
-    EXE=ROOT/f'tools/flycast-{R}{"-interpreter" if a.interpreter else ""}/flycast.exe';EXE.parent.mkdir(exist_ok=True)
-    if not EXE.exists():shutil.copy2(ROOT/'tools/flycast.exe',EXE)
+    EXE=ROOT/f'tools/flycast-{R}{"-interpreter" if a.interpreter else ""}/flycast.exe'
+    sync_exe(EXE)
     ELF=ROOT/('build/sector9-hardware-lab.elf' if a.release else 'build/sector9-hardware-lab-test.elf')
 if a.lava:ELF=ROOT/'build/sector9-lava-test.elf'
 data=ROOT/'tools/data';data.mkdir(exist_ok=True)
@@ -49,12 +58,11 @@ if a.edition:
         image=ROOT/f'build/sector9-lava-{a.edition}-test.cdi' if a.edition in ('r5-basalt','r5-colored','r5-face') else ROOT/'build/sector9-lava-small-pores-test.cdi'
 if a.controls:
     image = a.controls.resolve(strict=True)
-    ELF = image.with_name('sector9-hardware-lab.elf')
+    ELF = image if image.suffix.lower() == '.elf' else image.with_name('sector9-hardware-lab.elf')
     STATE = ROOT/'build/lab-controller-test'
     STATE.mkdir(parents=True, exist_ok=True)
     EXE = STATE/'flycast.exe'
-    if not EXE.exists():
-        shutil.copy2(ROOT/'tools/flycast.exe', EXE)
+    sync_exe(EXE)
     control_log = STATE/'controller-results.txt'
     control_log.write_text('')
 def sym(name):
@@ -88,6 +96,8 @@ LogToConsole=no
 Verbosity=3
 '''
 if a.lab:config=config.replace('FastGDRomLoad=yes','FastGDRomLoad=no').replace('DiscordPresence=no','DiscordPresence=no\nrend.NativeDepthInterpolation=yes\nrend.Resolution=480\nrend.PerPixelLayers=64\npvr.rend=6')
+if USE_STRICT:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=yes')
+else:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=no')
 if a.opengl:config=config.replace('pvr.rend=6','pvr.rend=3')
 if a.interpreter:config=config.replace('Dynarec.Enabled=yes','Dynarec.Enabled=no')
 if a.release and not a.lab:config=config.replace('rend.EmulateFramebuffer=yes','rend.EmulateFramebuffer=no')
@@ -133,12 +143,19 @@ try:
             if a.lab:
                 report['native_error']=read(sym('error_text'),128).split(b'\0')[0].decode(errors='replace')
                 report['lab_raw']=list(struct.unpack('<33I',read(sym('lab_stats'),132)))
+                for field in ('lab_menu_status','lab_menu_detail'):
+                    try: report[field]=read(sym(field),96).split(b'\0')[0].decode(errors='replace')
+                    except ValueError: pass
             (STATE/'failure.json').write_text(json.dumps(report,indent=2));raise RuntimeError(json.dumps(report))
         if report['fps100']:fps.append(report['fps100']/100)
         if a.controls:
             steps = control_log.read_text().splitlines()
             if steps and steps[-1].startswith('FAIL'):
-                raise RuntimeError(steps[-1])
+                detail = {}
+                for field in ('lab_menu_status','lab_menu_detail'):
+                    try: detail[field]=read(sym(field),96).split(b'\0')[0].decode(errors='replace')
+                    except ValueError: pass
+                raise RuntimeError(steps[-1] + (' ' + json.dumps(detail) if detail else ''))
             if steps and steps[-1] == 'PASS':
                 report['controller_steps'] = steps[:-1]
                 break
@@ -259,7 +276,7 @@ try:
         differences=[sum(ImageStat.Stat(ImageChops.difference(ims[0].crop((120,100,520,380)),im.crop((120,100,520,380)))).mean)/3 for im in ims[1:]]
         assert all(d>1.0 for d in differences),differences
         report['pixel_difference_bump_vs_gouraud_light_wire']=differences
-    report.update(emulator='Flycast 2.7',real_pvr_framebuffer_captures=len(captured),observed_emulated_fps_min=min(fps) if fps else None,observed_emulated_fps_max=max(fps) if fps else None,physical_hardware_tested=False)
+    report.update(emulator='Flycast (strict TA)' if USE_STRICT else 'Flycast 2.7',strict_ta_validation=USE_STRICT,real_pvr_framebuffer_captures=len(captured),observed_emulated_fps_min=min(fps) if fps else None,observed_emulated_fps_max=max(fps) if fps else None,physical_hardware_tested=False)
     report['elf_sha256']=hashlib.sha256(ELF.read_bytes()).hexdigest()
     with image.open('rb') as disc:report['disc_sha256']=hashlib.file_digest(disc,'sha256').hexdigest()
     if a.tour or a.world or a.lab:report['model_lod_results']=tour

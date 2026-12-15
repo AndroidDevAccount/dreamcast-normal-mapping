@@ -1,0 +1,40 @@
+SECTOR 9: SALVAGE — Native Dreamcast exploration prototype
+
+PLAY: double-click RUN-SECTOR9.cmd or the Play Sector 9 Encounter shortcut.
+
+EXPLORATION — default Flycast keyboard
+  I/K        Walk forward/back
+  J/L        Turn
+  F/V        Strafe
+  Up/Down    Look up/down
+  Left       Open a door near an area's end, or talk to a nearby NPC
+  Right      Change weapon: handgun / flamethrower / sword
+  X          Fire / attack
+  C          Flashlight
+  S          Reload
+  D          Toggle normal mapping / restart after death
+  Enter      Inspect models / return to exploring
+  Tab        Flycast menu
+
+Connected areas: original Sector 9 facility -> imported sci-fi corridor
+-> medieval dungeon -> original facility. Both ends have loading doors.
+Daven and Emily are static friendly previews; the green keeper can talk.
+The original facility contains two animated, attacking Zombie Monsters.
+
+INSPECTION
+  I/J/K/L rotate/zoom; arrows move light; F/V zoom
+  X normals; C highlights; S next exhibit; D next LOD
+  F+V+D wireframe; F+V+Up/Down pan vertically
+  Enter returns to the connected areas.
+Sun Knight is the initial exhibit. All old characters are retained.
+
+BURN: dist/sector9-salvage.cdi using ImgBurn + Padus CDI support.
+Use a blank CD-R, supported 8x speed and Verify. Do not use AnyBurn.
+The burn shortcut does not start writing until you press Write.
+
+This is a native 16 MiB Dreamcast application with real 3D rendering.
+Flycast tests do not establish physical-console boot or frame rate.
+Higher inspection LODs remain experimental and can be slow.
+
+Detailed controls, source scripts, model measurements and test evidence:
+  ../README.md  ../MODEL-ASSESSMENT.md  ../NEW-ASSETS.md  ../TEST-RESULTS.md

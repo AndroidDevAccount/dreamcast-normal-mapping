@@ -1,0 +1,106 @@
+SECTOR 9 - REAL HARDWARE LAB R4 / V0.400
+=======================================
+THIS IS THE NEW DIAGNOSTIC DISC, NOT THE PREVIOUS GAME DISC.
+Burn dist/hardware-lab-r4/sector9-hardware-lab-r4.cdi with ImgBurn and its
+installed CDI plugin. The separate desktop Burn shortcut selects this image.
+Do not use AnyBurn's CD Extra writer. Verify the written CD-R.
+
+WHAT TO TEST FIRST
+1. The disc boots straight into a plain test menu. Is every letter stable?
+2. Run 00 once. Let all 286 disc files finish checking. FAIL should stay 0.
+3. Run 01 (red/green triangles), then 02 (texture checker).
+4. Run 05 (Sun Knight, lowest LOD, one colour pass).
+5. Run 04, then 06 (native bump mapping with two passes).
+6. Run 07 (three passes), then 09 (different submission/matrix paths).
+7. Run 10 last: deliberately concentrated overlapping triangles.
+8. Test 11 opens the castle preview directly, without finding a doorway.
+
+FULL END-TO-END BASELINES (scroll down in the menu)
+13 Robot face / damaged helmet: native normal-mapped close-up.
+14 Original corridor: panelled facility, imported robot and maintenance droid.
+15 Walkable museum: sixteen fixed exhibits on separate plinths. Walk between them.
+   All are real 3D meshes. The closest uses its detailed original LOD and textures;
+   distant exhibits use inexpensive 3D distance meshes. No manual model switching.
+16 Zombie corridor: full room, walking enemies, gun, hits and flashlight.
+17 Castle + green keeper: full dungeon, sage, knights, monster and weapons.
+The room baselines start with a single colour pass so the first comparison
+is simple. Cycle rendering passes to compare native bump mapping and gloss.
+These tests use the shared 3D scene renderer and real assets, not still images.
+They load each scene independently; START always returns to the test list.
+
+FULL-SCENE CONTROLS
+Walk: Y forward, A backward, X/B strafe, analog stick look.
+Robot corridor: L toggles walking/inspection, R toggles flashlight;
+D-pad right changes model, left changes LOD, down cycles rendering passes.
+Museum: face buttons walk/strafe and stick looks. L flashlight, R rotate
+nearest exhibit. D-pad left selects its LOD; right cycles rendering passes.
+The exhibit plaque and model stay in their own physical location.
+Zombie/castle: R fire, L flashlight, D-pad down reload, left weapon,
+right rendering passes, up talks to the nearby green keeper.
+Keyboard face-button defaults are Y=D, A=X, X=S, B=C; stick is I/J/K/L.
+Full rooms use a 1.5 MB parameter buffer per frame, leaving more VRAM for
+the complete material set. The smaller isolation tests use 2 MB.
+
+Press START during any 3D test to return to the plain menu.
+The plain menu uses CPU drawing, independent of the PVR 3D lists.
+Please note the FIRST test that flashes, loses pieces, or damages its text.
+For that test, photograph OPB / ISP / TA / STRIP counters and note the model,
+LOD, READER, SUBMIT and SCALAR/FTRV settings shown on screen.
+Also note whether START returns to a clean menu.
+If the console stops responding to START, restart it and note that test.
+
+DREAMCAST CONTROLS
+Menu: D-pad up/down selects; A runs the highlighted test.
+Tests: START returns; left/right selects a model; up/down selects LOD.
+X cycles readers: 0 whole-file allocation, 1 aligned, 2 aligned/chunked.
+Y cycles submission: 0 individual packets, 1 batches, 2 direct store queues.
+B switches scalar projection and SH-4 FTRV projection.
+A toggles rotation; analog stick rotates; L/R changes zoom.
+
+The loading comparison loads on selection/X; it does not animate a fake load.
+The selected model is checked against the disc checksum and its RAM guard.
+The cutout test starts with Daven. A model defect that appears identically in every path is different evidence
+from flashing screen tiles or broken text.
+
+EMULATOR
+The separate Play Sector 9 Hardware Tests shortcut uses an isolated Flycast
+2.7 configuration: DirectX 11 per-pixel sorting, native depth interpolation,
+640x480, standard 16 MB RAM and normal CD loading.
+Tab opens Flycast settings. Controls > Port A > Map assigns a USB controller.
+A PS5 controller connected with a USB data cable is suitable.
+Keyboard defaults: arrows select, X runs/rotates, Enter returns to the menu,
+S changes reader, D changes submission, C changes matrix, F/V zoom.
+The SH-4 interpreter is additionally tested by the automated runner.
+Automated captures enable GPU framebuffer readback. The Play shortcut disables
+that expensive readback for interactive use, while keeping per-pixel sorting
+and native depth. These options do not prove hardware safety.
+Flycast does not supply useful GPU parameter-buffer usage for these tests.
+
+WHAT CHANGED
+The old custom PVR setup reserved zero additional tile-list overflow blocks.
+This build reserves three, monitors native PVR error interrupts and limits
+submitted geometry against a conservative 2 MB parameter-buffer budget.
+It checks every packaged file, the loaded mesh payload and a RAM tail guard.
+It includes scalar/FTRV projection, three readers and three submission paths.
+No music stream runs. The full zombie/castle tests include live combat.
+Sun Knight and Hollowmourn have no supplied rigs or walk clips; R4 adds a
+simple authored procedural leg rig and patrol routes. It is not a retargeted
+source animation. The green keeper remains a friendly stationary character.
+
+R4 also preserves Emily skin surfaces during reduction, adds an original
+procedural craggy stone material to the untextured gargoyle, fixes scalar
+tangent-lighting, avoids interpolation across packed normal-angle seams,
+and makes the generated geometry in tests 01-04 and 10 genuinely rotate.
+Castle rendering uses visible room clusters and batched GPU submission.
+Closest exhibit geometry is retained; performance culling discards offscreen
+work, rather than reducing those detailed meshes.
+The previous game CDI and original projects remain intact.
+
+BUILD
+Run build-hardware-lab.ps1 -Test -Interpreter from this source directory.
+It uses the existing tlh-dreamcast-sdk:local Docker image and SDK tools.
+Converted build/cdroot assets are inputs; original downloads are untouched.
+Automated screenshot tests are compiled separately; their large capture
+buffers are excluded from the interactive disc.
+
+Physical-console results for this R4 build are pending your test.

@@ -225,15 +225,18 @@ static void update_camera(void){
      * and near walls NEVER get behind the light or collapse to black dot(n,l)<0. */
     flashlight_position=add(camera,add(add(mul(right,-.16f),mul(up,-.10f)),mul(forward,-.35f)));
 }
-static int room_is_industrial(int id){return id==0||id==2||id==4;}
+static int room_has_divider(int id){return id==1;}
+static int room_is_stone(int id){return id==3||id==4;}
+static int blocks_npc(V p);
+static int hub_looked_spoke(void);
 static void select_surface_light(V p){
     if(!encounter_on){selected_is_torch=0;return;}
     float best=0;selected_power=0;selected_falloff=.14f;selected_is_torch=0;
     selected_color=vec(.85f,.9f,1);light=flashlight_position;
-    V lamp_col=room_id==2||room_id==3?vec(1.0f,.52f,.34f):room_id==4?vec(.58f,.84f,.96f):room_id==5?vec(1.0f,.78f,.48f):room_id==1?vec(.88f,.93f,1.0f):vec(1.0f,.85f,.66f);
-    float lamp_power=room_id==4?1.15f:room_id==2||room_id==3?1.45f:1.65f;
+    V lamp_col=room_id==0?vec(.86f,.95f,1.0f):room_id==4?vec(1.0f,.44f,.22f):room_id==3?vec(1.0f,.78f,.46f):room_id==5?vec(.56f,.82f,1.0f):room_id==6?vec(.94f,.76f,1.0f):room_id==2?vec(.90f,.95f,1.0f):vec(1.0f,.85f,.66f);
+    float lamp_power=room_id==0?1.80f:room_id==4?1.90f:room_id==3?1.75f:room_id==1?1.55f:1.75f;
     for(int i=0;i<4;i++)if(fixtures[i].on){
-        V lp=fixtures[i].p;if(room_is_industrial(room_id)&&(p.z<10.7f)!=(lp.z<10.7f)){float t=(10.7f-p.z)/(lp.z-p.z);V portal=add(p,mul(sub(lp,p),t));if(fabsf(portal.x)>1.6f||portal.y>3.4f)continue;}
+        V lp=fixtures[i].p;if(room_has_divider(room_id)&&(p.z<10.7f)!=(lp.z<10.7f)){float t=(10.7f-p.z)/(lp.z-p.z);V portal=add(p,mul(sub(lp,p),t));if(fabsf(portal.x)>1.6f||portal.y>3.4f)continue;}
         float score=lamp_power/(1+dot(sub(lp,p),sub(lp,p))*.14f);if(score>best){best=score;light=lp;selected_power=lamp_power;selected_color=lamp_col;selected_is_torch=0;}}
     if(flashlight||gun_flash>0){
         V to=sub(p,flashlight_position);float d=dot(to,to);
@@ -349,10 +352,62 @@ static void service_robot(void){
         box(vec(x,.15f,z+phase-.15f),vec(.18f,.9f,.23f),0);box(vec(x-.03f,.05f,z+phase-.32f),vec(.24f,.15f,.44f),0);
         box(vec(i?.4f:-.57f,1.0f,z-phase-.1f),vec(.17f,.65f,.2f),0);}
 }
+static void quad_pts(V a,V b,V c,V d,int material){
+    V u=sub(b,a),v=sub(c,a);V n=norm(cross(u,v)),t=norm(u),bn=norm(v);
+    MV q[4]={{a,n,0,0},{b,n,1,0},{c,n,0,1},{d,n,1,1}};
+    if(capture_environment){if(static_quad_count>=1600){fail("Static geometry cache overflow");return;}StaticQuad *s=&static_quads[static_quad_count++];memcpy(s->v,q,sizeof(q));s->n=n;s->t=t;s->b=bn;s->center=mul(add(add(a,b),add(c,d)),.25f);s->two_sided=quad_two_sided;s->mat=material;return;}
+    MV tri0[3]={q[0],q[1],q[2]},tri1[3]={q[2],q[1],q[3]};submit(tri0,t,bn,material,1,NULL);submit(tri1,t,bn,material,1,NULL);tri_count+=2;
+}
+static void build_hub_environment(void){
+    /* 12-sided Circular Central Hub Rotunda with 6 recessed spoke portals every 60 degrees */
+    const float R=9.0f,Rm=4.5f,Ri=1.45f,H=5.2f;
+    for(int k=0;k<12;k++){
+        float a0=(k-0.5f)*(PI/6.0f),a1=(k+0.5f)*(PI/6.0f),am=k*(PI/6.0f);
+        float s0=sinf(a0),c0=cosf(a0),s1=sinf(a1),c1=cosf(a1),sm=sinf(am),cm=cosf(am);
+        /* Two concentric floor rings and ceiling rings for smooth 3D flashlight lighting */
+        quad_pts(vec(s0*Ri,0,c0*Ri),vec(s1*Ri,0,c1*Ri),vec(s0*Rm,0,c0*Rm),vec(s1*Rm,0,c1*Rm),0);
+        quad_pts(vec(s0*Rm,0,c0*Rm),vec(s1*Rm,0,c1*Rm),vec(s0*R,0,c0*R),vec(s1*R,0,c1*R),0);
+        quad_pts(vec(s0*Ri,H,c0*Ri),vec(s1*Ri,H,c1*Ri),vec(s0*Rm,H,c0*Rm),vec(s1*Rm,H,c1*Rm),0);
+        quad_pts(vec(s0*Rm,H,c0*Rm),vec(s1*Rm,H,c1*Rm),vec(s0*R,H,c0*R),vec(s1*R,H,c1*R),0);
+        /* Vertical structural rib column at each of the 12 perimeter vertices */
+        box(vec(s0*R-.16f,0,c0*R-.16f),vec(.32f,H,.32f),0);
+        if((k&1)==0){
+            /* Spoke doorway bay: left pier, right pier, upper lintel, and 1.8m recessed tunnel! */
+            V pL=vec(s0*R,0,c0*R),pR=vec(s1*R,0,c1*R);
+            V dL=add(mul(pL,.74f),mul(pR,.26f)),dR=add(mul(pL,.26f),mul(pR,.74f));
+            V out=vec(sm*1.8f,0,cm*1.8f);
+            V dLo=add(dL,out),dRo=add(dR,out);
+            /* Left & right piers (2 courses) + header lintel above doorway (y=3.4..H) */
+            quad_pts(pL,dL,add(pL,vec(0,1.7f,0)),add(dL,vec(0,1.7f,0)),0);
+            quad_pts(add(pL,vec(0,1.7f,0)),add(dL,vec(0,1.7f,0)),add(pL,vec(0,3.4f,0)),add(dL,vec(0,3.4f,0)),0);
+            quad_pts(dR,pR,add(dR,vec(0,1.7f,0)),add(pR,vec(0,1.7f,0)),0);
+            quad_pts(add(dR,vec(0,1.7f,0)),add(pR,vec(0,1.7f,0)),add(dR,vec(0,3.4f,0)),add(pR,vec(0,3.4f,0)),0);
+            quad_pts(add(pL,vec(0,3.4f,0)),add(pR,vec(0,3.4f,0)),add(pL,vec(0,H,0)),add(pR,vec(0,H,0)),0);
+            /* Recessed spoke alcove tunnel walls, floor, ceiling, and back portal gate */
+            quad_pts(dL,dLo,add(dL,vec(0,3.4f,0)),add(dLo,vec(0,3.4f,0)),0);
+            quad_pts(dRo,dR,add(dRo,vec(0,3.4f,0)),add(dR,vec(0,3.4f,0)),0);
+            quad_pts(dL,dR,dLo,dRo,0);
+            quad_pts(add(dL,vec(0,3.4f,0)),add(dR,vec(0,3.4f,0)),add(dLo,vec(0,3.4f,0)),add(dRo,vec(0,3.4f,0)),0);
+            quad_pts(dLo,dRo,add(dLo,vec(0,3.4f,0)),add(dRo,vec(0,3.4f,0)),0);
+        }else{
+            /* Solid perimeter wall bay: 3 vertical tiled courses */
+            for(int h=0;h<3;h++){
+                float y0=h*(H/3.0f),y1=(h+1)*(H/3.0f);
+                quad_pts(vec(s0*R,y0,c0*R),vec(s1*R,y0,c1*R),vec(s0*R,y1,c0*R),vec(s1*R,y1,c1*R),0);
+            }
+        }
+    }
+    /* Central compass dais in the middle of the rotunda */
+    box(vec(-1.15f,0,-1.15f),vec(2.3f,.34f,2.3f),0);
+    box(vec(-.72f,.34f,-.72f),vec(1.44f,.14f,1.44f),0);
+    for(int i=0;i<4;i++){V p=fixtures[i].p;box(add(p,vec(-.45f,.08f,-.45f)),vec(.9f,.18f,.9f),0);}
+    env_tris=tri_count;
+}
 static void build_environment(void){
-    // Tiled 256x256 normal-mapped panels keep lighting local, FPS high, and walls razor-sharp across all 6 areas.
-    int mat=(encounter_on&&room_id==5)?3:0;
-    int has_divider=!encounter_on||room_is_industrial(room_id);
+    if(encounter_on&&room_id==0){build_hub_environment();return;}
+    // Tiled 256x256 normal-mapped panels keep lighting local, FPS high, and walls razor-sharp across all 6 spokes.
+    int mat=(encounter_on&&room_is_stone(room_id))?3:0;
+    int has_divider=!encounter_on||room_has_divider(room_id);
     int room=(camera.z>12)?1:0;
     float z0=(has_divider&&room&&forward.z>=0)?11:-5,z1=(has_divider&&!room&&forward.z<0)?11:23;
     if(capture_environment){z0=-5;z1=23;}
@@ -360,29 +415,30 @@ static void build_environment(void){
         quad(vec(-4,0,z),vec(8,0,0),vec(0,0,2),mat);
         for(int h=0;h<3;h++){quad(vec(-4,h*1.6f,z),vec(0,0,2),vec(0,1.6f,0),mat);quad(vec(4,h*1.6f,z+2),vec(0,0,-2),vec(0,1.6f,0),mat);}
         quad(vec(-4,4.8f,z),vec(8,0,0),vec(0,0,2),mat);
-        if(room_id==5&&encounter_on){
-            /* Heavy carved stone dungeon columns every 4 meters + vaulted lintels */
+        if(room_is_stone(room_id)&&encounter_on){
+            /* Heavy carved stone columns every 4 meters + vaulted stone lintels */
             if(((int)(z+5))%4==0){
                 box(vec(-4,0,z),vec(.42f,4.8f,.42f),mat);box(vec(3.58f,0,z),vec(.42f,4.8f,.42f),mat);
                 box(vec(-4,4.25f,z),vec(8.0f,.55f,.42f),mat);
             }
         }else{
-            float rib=(encounter_on&&room_id==1)?.26f:.18f;
+            float rib=(encounter_on&&room_id==2)?.26f:.18f;
             box(vec(-4,0,z),vec(rib,4.8f,rib),mat);box(vec(4.0f-rib,0,z),vec(rib,4.8f,rib),mat);
-            if(encounter_on&&room_id==3&&((int)(z+5))%4==0)box(vec(-4,4.35f,z),vec(8.0f,.45f,.24f),mat);
+            if(encounter_on&&room_id==5&&((int)(z+5))%4==0)box(vec(-4,4.35f,z),vec(8.0f,.45f,.24f),mat);
         }
     }
-    if(!(encounter_on&&room_id==5)){metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);}
+    if(!(encounter_on&&room_is_stone(room_id))){metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);}
     if(!encounter_on){box(vec(-1.65f,0,2.0f),vec(3.3f,.65f,3),0);box(vec(-1.45f,.65f,2.2f),vec(2.9f,.1f,2.6f),0);}
+    if(encounter_on&&room_id==4){box(vec(-1.35f,0,7.65f),vec(2.7f,.55f,2.7f),mat);}
+    if(encounter_on&&room_id==5){box(vec(-.75f,0,5.75f),vec(1.5f,.85f,1.5f),mat);}
     if(has_divider){
         box(vec(-4,0,10.7f),vec(2.4f,4.8f,.3f),mat);box(vec(1.6f,0,10.7f),vec(2.4f,4.8f,.3f),mat);box(vec(-1.6f,3.4f,10.7f),vec(3.2f,1.4f,.3f),mat);
     }
-    // Subdivided 4x3 end walls + visible airlock/archway door frames at both corridor ends
+    // Subdivided 4x3 end walls + visible return airlock frame at entrance (z=-5)
     for(int ix=0;ix<4;ix++)for(int iy=0;iy<3;iy++){
         quad(vec(-4+ix*2.0f,iy*1.6f,-5),vec(2,0,0),vec(0,1.6f,0),mat);
         quad(vec(-4+ix*2.0f,iy*1.6f,23),vec(2,0,0),vec(0,1.6f,0),mat);
     }
-    box(vec(-1.7f,0,22.65f),vec(.28f,3.3f,.35f),mat);box(vec(1.42f,0,22.65f),vec(.28f,3.3f,.35f),mat);box(vec(-1.7f,3.15f,22.65f),vec(3.4f,.35f,.35f),mat);
     box(vec(-1.7f,0,-5.0f),vec(.28f,3.3f,.35f),mat);box(vec(1.42f,0,-5.0f),vec(.28f,3.3f,.35f),mat);box(vec(-1.7f,3.15f,-5.0f),vec(3.4f,.35f,.35f),mat);
     for(int i=0;i<4;i++){V p=fixtures[i].p;box(add(p,vec(-.58f,.08f,-.23f)),vec(1.16f,.17f,.46f),mat);}
     if(z1>13&&!capture_environment&&!encounter_on)service_robot();
@@ -516,14 +572,29 @@ static void build_torch_cookie(void){
     free(buf);
 }
 static void move_camera(V step){
-    if(encounter_on&&!room_is_industrial(room_id)){world_move(step);return;}
-    V next=add(camera,step);next.x=clamp(next.x,-3.5f,3.5f);next.z=clamp(next.z,-4.5f,22.3f);
+    if(encounter_on&&room_id==0){
+        /* Circular Central Hub Rotunda movement + walk-through spoke portals */
+        V next=add(camera,step);
+        float r2=next.x*next.x+next.z*next.z;
+        if(r2>8.35f*8.35f){float inv=8.35f/fsqrt(r2);next.x*=inv;next.z*=inv;}
+        if(r2<1.55f*1.55f&&r2>0.0001f){float inv=1.55f/fsqrt(r2);next.x*=inv;next.z*=inv;}
+        camera=next;
+        if(door_cooldown<=0){
+            for(int s=0;s<6;s++){
+                float a=s*(PI/3.0f);float dx=camera.x-sinf(a)*8.5f,dz=camera.z-cosf(a)*8.5f;
+                if(dx*dx+dz*dz<2.15f*2.15f){world_load(s+1,0);return;}
+            }
+        }
+        return;
+    }
+    V next=add(camera,step);next.x=clamp(next.x,-3.4f,3.4f);next.z=clamp(next.z,-4.45f,22.2f);
     if(!encounter_on&&next.z>1.65f&&next.z<5.35f&&fabsf(next.x)<1.95f)next=camera;
-    if(next.z>10.3f&&next.z<11.3f&&fabsf(next.x)>1.3f)next=camera;if(encounter_on&&blocks_enemy(next))next=camera;camera=next;
-    /* Seamless walk-through airlock transition at corridor ends! */
-    if(encounter_on&&door_cooldown<=0&&fabsf(camera.x)<1.6f){
-        if(camera.z>21.4f&&room_id<5){world_load(room_id+1,0);return;}
-        if(camera.z<-4.1f&&room_id>0){world_load(room_id-1,1);return;}
+    if((!encounter_on||room_has_divider(room_id))&&next.z>10.3f&&next.z<11.3f&&fabsf(next.x)>1.3f)next=camera;
+    if(encounter_on&&(blocks_enemy(next)||blocks_npc(next)))next=camera;
+    camera=next;
+    /* Seamless walk-through return portal back into the Circular Hub! */
+    if(encounter_on&&door_cooldown<=0&&fabsf(camera.x)<1.8f&&camera.z<-3.95f){
+        world_load(0,room_id);return;
     }
 }
 static void rect(const pvr_poly_hdr_t *h,float x,float y,float w,float height,uint32_t color,float z,float u,float v,float uw,float vh){
@@ -611,8 +682,10 @@ static void init(void){
     gallery_model=model_count>2?2:0;
 #if defined(S9_AUTOTEST) || defined(S9_TOURTEST)
     encounter_on=0;model_id=gallery_model;load_model();
+#elif defined(S9_ENCOUNTERTEST)
+    room_id=1;encounter_start(1);
 #else
-    encounter_start(1);
+    encounter_reset();encounter_on=walk_mode=1;
 #endif
     world_initialize();
     telemetry.models=model_count;telemetry.magic=0x53394443;telemetry.ready=1;

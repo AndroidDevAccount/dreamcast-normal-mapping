@@ -24,7 +24,7 @@ static void render_static_quad(const StaticQuad *q){
     V n=q->n;float facing=dot(n,sub(camera,q->v[0].p));
     if(!q->two_sided&&facing<=0)return;
     if(q->two_sided&&facing<0)n=mul(n,-1);
-    if(!gallery_environment&&(!encounter_on||room_is_industrial(room_id))){if(camera.z>12&&forward.z>=0&&q->center.z<10.5f)return;if(camera.z<12&&forward.z<0&&q->center.z>11.5f)return;}
+    if(!gallery_environment&&(!encounter_on||room_has_divider(room_id))){if(camera.z>12&&forward.z>=0&&q->center.z<10.5f)return;if(camera.z<12&&forward.z<0&&q->center.z>11.5f)return;}
     else if(fabsf(q->center.z-camera.z)>22)return;
     pvr_vertex_t pv[4];int valid=1;
     for(int i=0;i<4;i++){valid&=project_fast(q->v[i].p,&pv[i]);pv[i].u=q->v[i].u;pv[i].v=q->v[i].v;}

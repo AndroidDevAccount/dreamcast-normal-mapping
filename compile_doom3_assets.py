@@ -25,6 +25,12 @@ INSTALL = [
     ('flamethrower', 'props/flamethrower', 'build/new-assets/flamethrower', 256, 256),
     ('sword',        'props/sword',        'build/new-assets/sword',        256, 256),
     ('flashlight',   'props/flashlight',   'build/new-assets/flashlight',   128, 128),
+    ('gargoyle',     'npc/gargoyle',       'build/r5-assets/gargoyle',      256, 256),
+    ('iron',         'npc/iron',           'build/iron',                    256, 256),
+    ('helmet',       'npc/helmet',         'build/helmet',                  256, 256),
+    ('lythos',       'npc/lythos',         'build/lythos-repaired',         256, 256),
+    ('zombie2',      'npc/zombie2',        'build/new-assets/zombie2',      256, 256),
+    ('flashlight2',  'npc/flashlight2',    'build/new-assets/flashlight2',  256, 256),
 ]
 
 def find_file(src_dir: Path, names) -> Path:

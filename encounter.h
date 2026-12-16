@@ -15,7 +15,8 @@ static BloodParticle blood[40];static uint32_t blood_cursor,assisted_shots,blood
 static float game_clock(void){return game_state.clock;}
 static int encounter_freeze;
 static uint32_t live_lights(void){uint32_t mask=0;for(int i=0;i<4;i++)if(fixtures[i].on)mask|=1u<<i;return mask;}
-static int blocks_enemy(V p){for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){V d=sub(p,game_state.enemy[i].p);if(d.x*d.x+d.z*d.z<.62f*.62f)return 1;}return 0;}
+static int room_has_zombies(int id){return id==1||id==3;}
+static int blocks_enemy(V p){if(!room_has_zombies(room_id))return 0;for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){V d=sub(p,game_state.enemy[i].p);if(d.x*d.x+d.z*d.z<.62f*.62f)return 1;}return 0;}
 static void encounter_reset(void){
     memset(&game_state,0,sizeof(game_state));memset((void*)&encounter_stats,0,sizeof(encounter_stats));
     game_state.initialized=1;game_state.hp=100;game_state.ammo=12;game_state.saved_camera=vec(0,1.7f,-2.8f);
@@ -67,8 +68,8 @@ static void encounter_update(void){
     game_state.clock+=dt;game_state.cooldown=fmaxf(0,game_state.cooldown-dt);game_state.hurt=fmaxf(0,game_state.hurt-dt);gun_flash=fmaxf(0,gun_flash-dt);impact_time=fmaxf(0,impact_time-dt);
     if(game_state.reload>0){game_state.reload-=dt;if(game_state.reload<=0){game_state.ammo=12;game_state.reloads++;}}
     for(int i=0;i<4;i++)fixtures[i].broken_time=fmaxf(0,fixtures[i].broken_time-dt);
-    if(room_id==1){world_update();return;}
-    if(room_id==5)world_update();
+    if(!room_has_zombies(room_id)){world_update();return;}
+    if(room_id==3)world_update();
     int alive=0;
     for(int i=0;i<2;i++){Enemy *e=&game_state.enemy[i];e->hurt=fmaxf(0,e->hurt-dt);if(e->hp<=0){e->dead+=dt;continue;}alive++;
         if(encounter_freeze)continue;
@@ -76,11 +77,11 @@ static void encounter_update(void){
         if(e->attack>0){float previous=e->attack;e->attack-=dt;if(previous>animation_attack_duration*.55f&&e->attack<=animation_attack_duration*.55f&&dist<1.4f&&game_state.hp>0){game_state.hp=(int)fmaxf(0,game_state.hp-12);game_state.hurt=.25f;encounter_stats.attack_events++;}continue;}
         if(game_state.hp<=0)continue;
         if(dist<1.05f&&e->cooldown<=0){e->attack=animation_attack_duration;e->cooldown=1.8f;continue;}
-        if(room_is_industrial(room_id)&&(e->p.z<10.7f)!=(camera.z<10.7f))target=vec(0,0,e->p.z<10.7f?11.5f:9.8f);
+        if(room_has_divider(room_id)&&(e->p.z<10.7f)!=(camera.z<10.7f))target=vec(0,0,e->p.z<10.7f?11.5f:9.8f);
         d=sub(target,e->p);d.y=0;float len=sqrtf(dot(d,d));if(len>.85f){V step=mul(d,dt*.58f/len);V next=add(e->p,step);
             for(int j=0;j<2;j++)if(j!=i&&game_state.enemy[j].hp>0){V away=sub(next,game_state.enemy[j].p);float dd=dot(away,away);if(dd<.65f*.65f&&dd>.0001f)next=add(next,mul(norm(away),dt*.35f));}
             next.x=clamp(next.x,-3.4f,3.4f);next.z=clamp(next.z,-4.2f,room_length-6.0f);
-            if(!room_is_industrial(room_id)||next.z<10.3f||next.z>11.1f||fabsf(next.x)<1.25f){encounter_stats.walk_distance+=sqrtf(dot(sub(next,e->p),sub(next,e->p)));e->p=next;}
+            if(!room_has_divider(room_id)||next.z<10.3f||next.z>11.1f||fabsf(next.x)<1.25f){encounter_stats.walk_distance+=sqrtf(dot(sub(next,e->p),sub(next,e->p)));e->p=next;}
             e->heading=fast_angle(d.x,d.z);e->time+=dt;
         }
     }
@@ -94,7 +95,7 @@ static float ray_world(V origin,V d){
     float hit=1000,t;
     if(fabsf(d.x)>.0001f){t=((d.x>0?4:-4)-origin.x)/d.x;if(t>0)hit=fminf(hit,t);}
     if(fabsf(d.y)>.0001f){t=((d.y>0?room_height:0)-origin.y)/d.y;if(t>0)hit=fminf(hit,t);}
-    if(fabsf(d.z)>.0001f){t=((d.z>0?room_length-5:-5)-origin.z)/d.z;if(t>0)hit=fminf(hit,t);if(room_is_industrial(room_id)){t=(10.7f-origin.z)/d.z;if(t>0){V p=add(origin,mul(d,t));if(fabsf(p.x)>1.6f||p.y>3.4f)hit=fminf(hit,t);}}}
+    if(fabsf(d.z)>.0001f){t=((d.z>0?room_length-5:-5)-origin.z)/d.z;if(t>0)hit=fminf(hit,t);if(room_has_divider(room_id)){t=(10.7f-origin.z)/d.z;if(t>0){V p=add(origin,mul(d,t));if(fabsf(p.x)>1.6f||p.y>3.4f)hit=fminf(hit,t);}}}
     return hit;
 }
 static float ray_triangle(V origin,V direction,V a,V b,V c){
@@ -121,8 +122,8 @@ static void encounter_fire(void){
     V d=vec(sinf(yaw)*cosf(pitch),sinf(pitch),cosf(yaw)*cosf(pitch));float nearest=ray_world(camera,d);int actor=-1,lamp=-1;
     if(weapon_kind)nearest=fminf(nearest,weapon_kind==1?7:2.5f);
     for(int i=0;i<4;i++)if(fixtures[i].on){float t=ray_sphere(camera,d,fixtures[i].p,.42f);if(t<nearest){nearest=t;lamp=i;actor=-1;}}
-    if(room_id!=1)for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){float t=ray_enemy(&game_state.enemy[i],camera,d);if(t<nearest){nearest=t;actor=i;lamp=-1;}}
-    if(actor<0&&lamp<0&&room_id!=1){
+    if(room_has_zombies(room_id))for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){float t=ray_enemy(&game_state.enemy[i],camera,d);if(t<nearest){nearest=t;actor=i;lamp=-1;}}
+    if(actor<0&&lamp<0&&room_has_zombies(room_id)){
         float score=.98480775f;V assisted=d;float distance=nearest;int target=-1;
         for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0)for(int j=0;j<3;j++){
             V point=add(game_state.enemy[i].p,vec(0,j==0?1.05f:j==1?1.38f:1.68f,0));V aim=norm(sub(point,camera));float alignment=dot(aim,d);if(alignment<score)continue;
@@ -137,7 +138,7 @@ static void encounter_fire(void){
 }
 static void encounter_reload(void){if(game_state.hp>0&&game_state.ammo<12&&game_state.reload<=0)game_state.reload=1.05f;}
 static void encounter_draw(void){
-    if(!room_is_industrial(room_id))world_characters();if(room_id==1)return;
+    world_characters();if(!room_has_zombies(room_id))return;
     shading_environment=0;
     for(int i=0;i<2;i++){Enemy *e=&game_state.enemy[i];if(e->dead>3)continue;set_enemy_pose(e);render_model_instance(add(e->p,vec(0,e->dead>0?.1f:0,0)),e->heading,.62f);}
     animation_active=0;
@@ -162,15 +163,29 @@ static void encounter_lamps(void){
         if(weapon_kind==1)for(int i=0;i<9;i++){float t=i/8.0f;V p=weapon_point(vec(.23f+sinf(game_state.clock*35+i)*.03f,-.12f+t*.17f,1.1f+t*2.3f));world_glow(p,.13f+t*.24f,i<3?0xffffe29d:0xffe97918);}
     }
     if(impact_time>0)world_glow(impact_position,.14f,0xffffbd66);
-    /* Glowing green airlock exit beacon ahead, cyan return beacon behind */
-    if(room_id<5){
-        float ez=room_length-5.25f;
-        world_glow(vec(0,3.3f,ez),.38f,0xff4dffb8);
-        world_glow(vec(-1.45f,1.8f,ez),.18f,0xff2ed894);
-        world_glow(vec(1.45f,1.8f,ez),.18f,0xff2ed894);
-    }
-    if(room_id>0){
-        world_glow(vec(0,3.3f,-4.75f),.32f,0xff4cc6ff);
+    /* Color-coded glowing spoke portals in the Circular Hub, or return portal in each Spoke */
+    if(room_id==0){
+        static const uint32_t spoke_cols[6]={0xff38ff90,0xff48d8ff,0xffffc848,0xffff4e24,0xff4c7cff,0xffd068ff};
+        world_glow(vec(0,1.1f,0),.55f,0xff40b8c8);
+        for(int s=0;s<6;s++){
+            float a=s*(PI/3.0f),sa=sinf(a),ca=cosf(a);
+            V side=vec(ca,0,-sa);
+            V base=vec(sa*8.8f,0,ca*8.8f);
+            world_glow(add(base,vec(0,3.25f,0)),.48f,spoke_cols[s]);
+            world_glow(add(add(base,mul(side,-1.2f)),vec(0,1.7f,0)),.22f,spoke_cols[s]);
+            world_glow(add(add(base,mul(side,1.2f)),vec(0,1.7f,0)),.22f,spoke_cols[s]);
+        }
+    }else{
+        /* Glowing cyan RETURN TO HUB portal at the entrance of every spoke */
+        world_glow(vec(0,3.3f,-4.75f),.38f,0xff4cc6ff);
+        world_glow(vec(-1.45f,1.8f,-4.75f),.18f,0xff3098d8);
+        world_glow(vec(1.45f,1.8f,-4.75f),.18f,0xff3098d8);
+        if(room_id==4){
+            /* Fiery volcanic magma ember glows flanking the Gargoyle plinth */
+            world_glow(vec(-2.6f,.65f,8.5f),.62f,0xffff4818);
+            world_glow(vec(2.6f,.65f,8.5f),.62f,0xffff4818);
+            world_glow(vec(0,.85f,21.5f),.75f,0xffff3810);
+        }
     }
 }
 static void encounter_hud(void){

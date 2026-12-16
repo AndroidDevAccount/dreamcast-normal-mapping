@@ -62,6 +62,7 @@ static V animated_position(uint32_t index){
 }
 static void encounter_update(void){
     hit_confirm_time=fmaxf(0,hit_confirm_time-dt);
+    door_cooldown=fmaxf(0,door_cooldown-dt);
     for(int i=0;i<40;i++)if(blood[i].life>0){blood[i].life-=dt;blood[i].velocity.y-=dt*4;blood[i].p=add(blood[i].p,mul(blood[i].velocity,dt));if(blood[i].p.y<.03f){blood[i].p.y=.03f;blood[i].velocity=vec(0,0,0);}}
     game_state.clock+=dt;game_state.cooldown=fmaxf(0,game_state.cooldown-dt);game_state.hurt=fmaxf(0,game_state.hurt-dt);gun_flash=fmaxf(0,gun_flash-dt);impact_time=fmaxf(0,impact_time-dt);
     if(game_state.reload>0){game_state.reload-=dt;if(game_state.reload<=0){game_state.ammo=12;game_state.reloads++;}}
@@ -161,6 +162,16 @@ static void encounter_lamps(void){
         if(weapon_kind==1)for(int i=0;i<9;i++){float t=i/8.0f;V p=weapon_point(vec(.23f+sinf(game_state.clock*35+i)*.03f,-.12f+t*.17f,1.1f+t*2.3f));world_glow(p,.13f+t*.24f,i<3?0xffffe29d:0xffe97918);}
     }
     if(impact_time>0)world_glow(impact_position,.14f,0xffffbd66);
+    /* Glowing green airlock exit beacon ahead, cyan return beacon behind */
+    if(room_id<5){
+        float ez=room_length-5.25f;
+        world_glow(vec(0,3.3f,ez),.38f,0xff4dffb8);
+        world_glow(vec(-1.45f,1.8f,ez),.18f,0xff2ed894);
+        world_glow(vec(1.45f,1.8f,ez),.18f,0xff2ed894);
+    }
+    if(room_id>0){
+        world_glow(vec(0,3.3f,-4.75f),.32f,0xff4cc6ff);
+    }
 }
 static void encounter_hud(void){
     world_hud();return;

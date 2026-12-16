@@ -71,7 +71,7 @@ static void world_load(int next,int from_end){
         fixtures[i].p=vec(i&1?1.6f:-1.6f,room_height-.38f,room_is_industrial(room_id)?1+i*6:-2+room_length*(i+.5f)/4);
     }
     static_environment_ready=0;
-    camera=vec(0,1.7f,from_end?room_length-7:-2.8f);yaw=from_end?PI:0;pitch=0;game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
+    camera=vec(0,1.7f,from_end?room_length-7.5f:-2.8f);yaw=from_end?PI:0;pitch=0;door_cooldown=1.2f;game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
     if(!weapon_mesh.m.v)load_weapon();if(!torch_mesh.m.v)load_torch();last_time=timer_us_gettime64();world_tick_stats();
 }
 static void world_initialize(void){
@@ -100,6 +100,10 @@ static void world_update(void){
 static void world_move(V step){
     V next=add(camera,step);next.x=clamp(next.x,-3.35f,3.35f);next.z=clamp(next.z,-4.3f,room_length-6);
     for(int i=0;i<npc_count;i++){V d=sub(next,npc_positions[i]);if(d.x*d.x+d.z*d.z<.55f*.55f)return;}camera=next;
+    if(door_cooldown<=0&&fabsf(camera.x)<1.8f){
+        if(camera.z>room_length-6.6f&&room_id<WORLD_ROOM_COUNT-1){world_load(room_id+1,0);return;}
+        if(camera.z<-3.9f&&room_id>0){world_load(room_id-1,1);return;}
+    }
 }
 static void world_gallery(int entering){
     pvr_wait_ready();
@@ -115,7 +119,10 @@ static void world_weapon(void){
 }
 static void world_hint(void){
     if(dialog_time>0){rect(&ui_hdr,28,296,584,68,0xee08141c,12,0,0,0,0);text(40,303,dialog_actor==2?"THE GREEN KEEPER":dialog_actor==1?"EMILY":"DAVEN",0xff9bdecc);text(40,329,dialog[dialog_actor][dialog_line],0xffe0e6df);}
-    const char *hint=camera.z>room_length-8&&room_id<WORLD_ROOM_COUNT-1?"DPAD UP: OPEN NEXT CORRIDOR":camera.z< -2&&room_id>0?"DPAD UP: OPEN PREVIOUS CORRIDOR":near_npc()>=0?"DPAD UP: TALK":"START PAUSE/MAP  DPAD LEFT WEAPON";
+    char hbuf[96];const char *hint="START PAUSE/MAP  DPAD LEFT WEAPON";
+    if(camera.z>room_length-10.5f&&room_id<WORLD_ROOM_COUNT-1){snprintf(hbuf,sizeof(hbuf),"AIRLOCK -> %s",room_names[room_id+1]);hint=hbuf;}
+    else if(camera.z<-1.5f&&room_id>0){snprintf(hbuf,sizeof(hbuf),"RETURN -> %s",room_names[room_id-1]);hint=hbuf;}
+    else if(near_npc()>=0){hint="DPAD UP / E: TALK";}
     text(38,365,hint,0xffd0d8c6);
 }
 static void world_hud(void){

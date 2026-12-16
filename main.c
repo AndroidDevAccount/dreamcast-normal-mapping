@@ -50,7 +50,7 @@ volatile Telemetry telemetry;
 volatile Telemetry capture_telemetry;
 #endif
 static Tex tex[32];static int material_reflection[32]={1,0,1,1,0,0,1,0,0,0,0,0};static pvr_ptr_t fontmem,glowmem,torchmem;
-static pvr_poly_hdr_t flat,font_hdr,ui_hdr,glow_hdr,torch_hdr;
+static pvr_poly_hdr_t flat,font_hdr,ui_hdr,glow_hdr,torch_hdr,torch_glow_hdr;
 static Mesh mesh;static Catalog catalog[MAX_MODELS];static int model_count,model_id,lod;
 static MV *mesh_world;static CV *mesh_cv;static uint8_t *mesh_lit;
 static pvr_vertex_t *mesh_pv;static Tangent *mesh_tangent;
@@ -72,10 +72,10 @@ static int bump_on=1,extra_on=0,wire_on,walk_mode,flashlight=1,invert_look=1;
 static int encounter_on=1,gallery_model=2;
 static int room_id,model_material=1,model_viewmodel,weapon_kind;
 static int pause_mode,menu_choice;
-static float room_length=28,room_height=4.8f;
+static float room_length=28,room_height=4.8f,door_cooldown;
 static void menu_draw(void),menu_input(cont_state_t *s,uint32_t pressed),menu_resume(void);
 static void world_environment(void),world_characters(void),world_update(void),world_interact(void),world_cycle_weapon(void),world_weapon(void),world_hud(void),world_gallery(int entering),world_initialize(void);
-static void world_move(V step);
+static void world_move(V step),world_load(int next,int from_end);
 typedef struct {V p;int on;float broken_time;} Fixture;
 static Fixture fixtures[4]={{{-1.6f,4.42f,1},1,0},{{1.6f,4.42f,7},1,0},{{-1.6f,4.42f,13},1,0},{{1.6f,4.42f,19},1,0}};
 static float selected_power=1,selected_falloff=.14f;static V selected_color={.86f,.90f,.96f};
@@ -233,16 +233,25 @@ static void select_surface_light(V p){
     for(int i=0;i<4;i++)if(fixtures[i].on){
         V lp=fixtures[i].p;if(room_is_industrial(room_id)&&(p.z<10.7f)!=(lp.z<10.7f)){float t=(10.7f-p.z)/(lp.z-p.z);V portal=add(p,mul(sub(lp,p),t));if(fabsf(portal.x)>1.6f||portal.y>3.4f)continue;}
         float score=lamp_power/(1+dot(sub(lp,p),sub(lp,p))*.14f);if(score>best){best=score;light=lp;selected_power=lamp_power;selected_color=lamp_col;selected_is_torch=0;}}
-    if(flashlight||gun_flash>0){V to=sub(p,flashlight_position);float d=dot(to,to);float cone=clamp((dot(norm(to),forward)-.68f)/.32f,0,1);float strength=gun_flash>0?5.5f:4.4f;float score=strength*cone*cone/(1+d*.032f);
-        if(score>best){best=score;light=flashlight_position;selected_power=strength;selected_falloff=.032f;selected_color=gun_flash>0?vec(1,.76f,.37f):vec(.93f,.97f,1);selected_is_torch=1;}}
+    if(flashlight||gun_flash>0){
+        V to=sub(p,flashlight_position);float d=dot(to,to);
+        /* Wide smooth directional check so panels NEVER snap hard on/off or black out up close. */
+        float facing=dot(norm(to),forward);
+        float wide_cone=clamp((facing+.20f)/1.20f,0.18f,1.0f);
+        float strength=gun_flash>0?4.8f:2.6f;
+        float score=strength*wide_cone/(1+d*.055f);
+        if(score>best){best=score;light=flashlight_position;selected_power=strength;selected_falloff=.055f;selected_color=gun_flash>0?vec(1,.76f,.37f):vec(.93f,.97f,1);selected_is_torch=1;}
+    }
     reflection_scale=clamp(best*1.2f,0,1);
 }
 static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     V l=sub(light,p);float dist=dot(l,l);l=mul(l,frsqrt(fmaxf(dist,0.000001f)));
     float power=selected_power/(1.0f+dist*(encounter_on?selected_falloff:.022f));
     if(encounter_on&&selected_is_torch){
-        float cone=clamp((dot(mul(l,-1),forward)-.78f)/.22f,0,1);
-        power*=cone*cone;
+        /* Soft wide falloff in the bump pass so close wall corners NEVER black out;
+         * the per-pixel 128x128 radial cookie pass carves the crisp circular Doom 3 beam. */
+        float c=clamp((dot(mul(l,-1),forward)+.10f)/1.10f,0.22f,1.0f);
+        power*=c;
     }else if(!encounter_on&&walk_mode&&flashlight){
         float cone=clamp((dot(mul(l,-1),forward)-.65f)/.35f,0,1);
         power*=cone*cone;
@@ -343,7 +352,14 @@ static void build_environment(void){
     if(!encounter_on){box(vec(-1.65f,0,2.0f),vec(3.3f,.65f,3),0);box(vec(-1.45f,.65f,2.2f),vec(2.9f,.1f,2.6f),0);}
     // Door frame separating the exhibit from the service bay.
     box(vec(-4,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(1.6f,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(-1.6f,3.4f,10.7f),vec(3.2f,1.4f,.3f),0);
-    quad(vec(-4,0,-5),vec(8,0,0),vec(0,4.8f,0),0);quad(vec(-4,0,23),vec(8,0,0),vec(0,4.8f,0),0);
+    // Subdivided 4x3 end walls + visible airlock door frames at both corridor ends
+    for(int ix=0;ix<4;ix++)for(int iy=0;iy<3;iy++){
+        quad(vec(-4+ix*2.0f,iy*1.6f,-5),vec(2,0,0),vec(0,1.6f,0),0);
+        quad(vec(-4+ix*2.0f,iy*1.6f,23),vec(2,0,0),vec(0,1.6f,0),0);
+    }
+    // Visible airlock bulkhead frame on the exit wall (z=22.7) and entrance wall (z=-4.95)
+    box(vec(-1.7f,0,22.65f),vec(.28f,3.3f,.35f),0);box(vec(1.42f,0,22.65f),vec(.28f,3.3f,.35f),0);box(vec(-1.7f,3.15f,22.65f),vec(3.4f,.35f,.35f),0);
+    box(vec(-1.7f,0,-5.0f),vec(.28f,3.3f,.35f),0);box(vec(1.42f,0,-5.0f),vec(.28f,3.3f,.35f),0);box(vec(-1.7f,3.15f,-5.0f),vec(3.4f,.35f,.35f),0);
     for(int i=0;i<4;i++){V p=fixtures[i].p;box(add(p,vec(-.58f,.08f,-.23f)),vec(1.16f,.17f,.46f),0);}
     if(z1>13&&!capture_environment)service_robot();
     env_tris=tri_count;
@@ -389,42 +405,52 @@ static void draw_geometry(int pass){
 }
 static void draw_flashlight_cookie(void){
     if(!torchmem||!encounter_on||(!flashlight&&gun_flash<=0))return;
-    const float cx=324.0f,cy=244.0f,inv_d=1.0f/248.0f;
-    int header_sent=0;
+    const float cx=324.0f,cy=244.0f,inv_d=1.0f/280.0f;
 #ifndef pvr_prim
     pvr_dr_state_t dr;pvr_dr_init(&dr);
 #endif
-    for(int i=0;i<ndraw;i++){
-        DT *d=&draws[i];
-        if(d->mat==2||d->mat==6||material_is_cutout(d->mat))continue;
-        pvr_vertex_t *p0=&d->v[0],*p1=&d->v[1],*p2=&d->v[2];
-        if((p0->x<185&&p1->x<185&&p2->x<185)||(p0->x>465&&p1->x>465&&p2->x>465)||
-           (p0->y<105&&p1->y<105&&p2->y<105)||(p0->y>385&&p1->y>385&&p2->y>385))continue;
-        if(p0->z<0.025f&&p1->z<0.025f&&p2->z<0.025f)continue;
-        if(!header_sent){
+    /* Pass A: DESTCOLOR+ONE boosts underlying normal-mapped pixels inside the circular cone.
+     * Pass B: SRCALPHA+ONE adds a smooth, continuous diffuse radial flashlight wash across panel seams,
+     * getting strictly brighter as v.z increases (walking closer to a wall). */
+    for(int layer=0;layer<2;layer++){
+        const pvr_poly_hdr_t *hdr=layer==0?&torch_hdr:&torch_glow_hdr;
+        int header_sent=0;
+        for(int i=0;i<ndraw;i++){
+            DT *d=&draws[i];
+            if(d->mat==2||d->mat==6||material_is_cutout(d->mat))continue;
+            pvr_vertex_t *p0=&d->v[0],*p1=&d->v[1],*p2=&d->v[2];
+            if((p0->x<140&&p1->x<140&&p2->x<140)||(p0->x>508&&p1->x>508&&p2->x>508)||
+               (p0->y<60&&p1->y<60&&p2->y<60)||(p0->y>428&&p1->y>428&&p2->y>428))continue;
+            if(p0->z<0.025f&&p1->z<0.025f&&p2->z<0.025f)continue;
+            if(!header_sent){
 #ifndef pvr_prim
-            pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=torch_hdr;pvr_dr_commit(hd);
+                pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=*hdr;pvr_dr_commit(hd);
 #else
-            pvr_prim(&torch_hdr,sizeof(torch_hdr));
+                pvr_prim(hdr,sizeof(*hdr));
 #endif
-            header_sent=1;
-        }
-        for(int j=0;j<3;j++){
-            pvr_vertex_t v=d->v[j];
-            v.u=0.5f+(v.x-cx)*inv_d;
-            v.v=0.5f+(v.y-cy)*inv_d;
-            float att=clamp((v.z-0.015f)*9.5f,0.0f,1.0f);
-            float boost=gun_flash>0?1.0f:0.95f;
-            int br=(int)(att*boost*255.0f);
-            int bg=(int)(att*boost*(gun_flash>0?210.0f:255.0f));
-            int bb=(int)(att*boost*(gun_flash>0?120.0f:255.0f));
-            v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
-            v.oargb=0;
+                header_sent=1;
+            }
+            for(int j=0;j<3;j++){
+                pvr_vertex_t v=d->v[j];
+                v.u=0.5f+(v.x-cx)*inv_d;
+                v.v=0.5f+(v.y-cy)*inv_d;
+                /* Strictly monotonic with 1/distance (v.z): closer wall = brighter beam! */
+                float att=clamp((v.z-0.015f)*5.5f,0.0f,1.0f);
+                if(layer==0){
+                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?210.0f:255.0f)),bb=(int)(att*(gun_flash>0?120.0f:255.0f));
+                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
+                }else{
+                    int alpha=(int)(att*(gun_flash>0?115.0f:88.0f));
+                    int br=255,bg=gun_flash>0?205:245,bb=gun_flash>0?120:255;
+                    v.argb=(alpha<<24)|(br<<16)|(bg<<8)|bb;
+                }
+                v.oargb=0;
 #ifndef pvr_prim
-            pvr_vertex_t *dst=(pvr_vertex_t*)pvr_dr_target(dr);*dst=v;pvr_dr_commit(dst);
+                pvr_vertex_t *dst=(pvr_vertex_t*)pvr_dr_target(dr);*dst=v;pvr_dr_commit(dst);
 #else
-            pvr_prim(&v,sizeof(v));
+                pvr_prim(&v,sizeof(v));
 #endif
+            }
         }
     }
 }
@@ -439,8 +465,9 @@ static void build_torch_cookie(void){
             float val=0.0f;
             if(r<0.96f){
                 float t=1.0f-r/0.96f;
-                float core=t*t*(1.15f+0.35f*t);
-                float ring=expf(-((r-0.66f)*(r-0.66f))/0.008f)*0.22f;
+                /* Smooth diffuse Gaussian-like radial falloff + subtle flashlight lens ring */
+                float core=t*t*(1.05f+0.30f*t);
+                float ring=expf(-((r-0.68f)*(r-0.68f))/0.012f)*0.16f;
                 val=clamp(core+ring,0.0f,1.0f);
             }
             if(x==0||y==0||x==127||y==127)val=0.0f;
@@ -461,6 +488,9 @@ static void build_torch_cookie(void){
         c.blend.src=PVR_BLEND_DESTCOLOR;
         c.blend.dst=PVR_BLEND_ONE;
         pvr_poly_compile(&torch_hdr,&c);
+        c.blend.src=PVR_BLEND_SRCALPHA;
+        c.blend.dst=PVR_BLEND_ONE;
+        pvr_poly_compile(&torch_glow_hdr,&c);
     }
     free(buf);
 }
@@ -469,6 +499,11 @@ static void move_camera(V step){
     V next=add(camera,step);next.x=clamp(next.x,-3.5f,3.5f);next.z=clamp(next.z,-4.5f,22.3f);
     if(!encounter_on&&next.z>1.65f&&next.z<5.35f&&fabsf(next.x)<1.95f)next=camera;
     if(next.z>10.3f&&next.z<11.3f&&fabsf(next.x)>1.3f)next=camera;if(encounter_on&&blocks_enemy(next))next=camera;camera=next;
+    /* Seamless walk-through airlock transition at corridor ends! */
+    if(encounter_on&&door_cooldown<=0&&fabsf(camera.x)<1.6f){
+        if(camera.z>21.4f&&room_id<5){world_load(room_id+1,0);return;}
+        if(camera.z<-4.1f&&room_id>0){world_load(room_id-1,1);return;}
+    }
 }
 static void rect(const pvr_poly_hdr_t *h,float x,float y,float w,float height,uint32_t color,float z,float u,float v,float uw,float vh){
     pvr_prim(h,sizeof(*h));for(int i=0;i<4;i++){pvr_vertex_t p={0};p.flags=i==3?PVR_CMD_VERTEX_EOL:PVR_CMD_VERTEX;p.x=x+(i&1?w:0);p.y=y+(i&2?height:0);p.z=z;p.u=u+(i&1?uw:0);p.v=v+(i&2?vh:0);p.argb=color;pvr_prim(&p,sizeof(p));}

@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parent
 DOOM3 = ROOT / 'build' / 'doom3-assets'
 CD = ROOT / 'build' / 'cdroot'
 
-# Map doom3 asset -> (cdroot_folder, color_source_dir, color_size, normal_size)
+# Install clean UV-matched lod0 meshes + lod0 albedo + lod0 normal (+ lod0 cutout) for rooms, NPCs, and props.
+# (The Doom 3 animated zombie stays freshly rebuilt from assets/rig/zombie-base.fbx + 4K PBR maps!)
+# Tuple: (name, cdroot_folder, source_dir, color_size, normal_size)
 INSTALL = [
     ('emily',        'npc/emily',          'build/r4-assets/emily',         256, 256),
     ('daven',        'npc/daven',          'build/revised-assets/daven',    256, 256),
@@ -25,12 +27,12 @@ INSTALL = [
     ('flashlight',   'props/flashlight',   'build/new-assets/flashlight',   128, 128),
 ]
 
-def find_albedo(src_dir: Path) -> Path:
-    for name in ('direct-albedo-lod0.png', 'diffuse-lod0.png', 'diffuse.png'):
+def find_file(src_dir: Path, names) -> Path:
+    for name in names:
         p = src_dir / name
         if p.exists():
             return p
-    raise FileNotFoundError(f'No albedo found in {src_dir}')
+    raise FileNotFoundError(f'None of {names} found in {src_dir}')
 
 # Install matched zombie albedo (with AO) and 512x512 Doom 3 normal map into m3/
 z_albedo = DOOM3 / 'zombie' / 'albedo-ao-512.png'
@@ -42,26 +44,33 @@ if z_norm.exists():
     texture(Image.open(z_norm).convert('RGB'), CD / 'm3' / 'n0.sr', 512, 'bump')
     print('Installed matched 512x512 Doom 3 normal map -> build/cdroot/m3/n0.sr')
 
-for name, cd_rel, color_rel, c_size, n_size in INSTALL:
-    d = DOOM3 / name
-    if not (d / 'mesh.bin').exists():
-        print(f'Skipping {name} (not baked yet)')
+for name, cd_rel, src_rel, c_size, n_size in INSTALL:
+    src_dir = ROOT / src_rel
+    mesh_src = src_dir / 'lod0.s9m'
+    if not mesh_src.exists():
+        print(f'Skipping {name} (missing {mesh_src})')
         continue
     dst = CD / cd_rel
     dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(d / 'mesh.bin', dst / 'mesh.bin')
-    src_color = ROOT / color_rel
-    albedo = find_albedo(src_color)
+    shutil.copy2(mesh_src, dst / 'mesh.bin')
+    albedo = find_file(src_dir, ('direct-albedo-lod0.png', 'diffuse-lod0.png', 'diffuse.png'))
+    normal = find_file(src_dir, ('normal-lod0.png', 'normal.png'))
     texture(Image.open(albedo).convert('RGB'), dst / 'c.rgb', c_size)
-    texture(Image.open(d / 'normal-doom3.png').convert('RGB'), dst / 'n.sr', n_size, 'bump')
+    texture(Image.open(normal).convert('RGB'), dst / 'n.sr', n_size, 'bump')
     texture(Image.new('RGB', (128, 128), (125, 125, 125)), dst / 's.rgb', 128)
-    # Preserve alpha cutout if present (e.g. Emily's hair/lashes)
-    if (src_color / 'direct-albedo-lod0.png').exists():
-        report_path = src_color / 'assessment.json'
+    # Preserve matched lod0 alpha cutout if present (e.g. Emily/Daven hair & lashes)
+    cutout_path = dst / 'a.argb'
+    if (src_dir / 'direct-albedo-lod0.png').exists():
+        report_path = src_dir / 'assessment.json'
         if report_path.exists() and json.loads(report_path.read_text()).get('native_cutout'):
-            texture(Image.open(src_color / 'direct-albedo-lod0.png').convert('RGBA'), dst / 'a.argb', c_size, 'cutout')
-    meta = json.loads((d / 'doom3-meta.json').read_text())
-    print(f"Installed {name:12s} -> {cd_rel:18s} ({meta['baked_tris']} tris, {meta['baked_verts']} verts, C={c_size} N={n_size})")
+            texture(Image.open(src_dir / 'direct-albedo-lod0.png').convert('RGBA'), cutout_path, c_size, 'cutout')
+        elif cutout_path.exists():
+            cutout_path.unlink()
+    elif cutout_path.exists():
+        cutout_path.unlink()
+    import struct
+    _, nv, nf, _ = struct.unpack_from('<4sIII', mesh_src.read_bytes(), 0)
+    print(f"Installed matched lod0 {name:12s} -> {cd_rel:18s} ({nf} tris, {nv} verts, C={c_size} N={n_size})")
 
 # Also regenerate industrial wall/font/glow textures if needed
 industrial()

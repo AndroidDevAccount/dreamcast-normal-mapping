@@ -14,5 +14,5 @@ static void music_init(void){
     music_data=load_file("/cd/music.adp",&music_bytes);if(!music_data)return;
     if(snd_stream_init_ex(1,32768)){music_errors++;return;}music_stream=snd_stream_alloc(music_callback,32768);
     if(music_stream==SND_STREAM_INVALID){music_errors++;return;}
-    snd_stream_volume(music_stream,105);snd_stream_start_adpcm(music_stream,22050,0);music_playing=1;thd_create(0,music_thread,NULL);
+    snd_stream_start_adpcm(music_stream,22050,0);snd_stream_volume(music_stream,180);music_playing=1;thd_create(0,music_thread,NULL);
 }

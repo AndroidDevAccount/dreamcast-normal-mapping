@@ -18,30 +18,29 @@ static void queue_fast(const pvr_vertex_t *a,const pvr_vertex_t *b,const pvr_ver
     int qs[3]={ca->bump&255,cb->bump&255,cc->bump&255};int lo=qs[0],hi=qs[0];
     for(int i=1;i<3;i++){if(qs[i]<lo)lo=qs[i];if(qs[i]>hi)hi=qs[i];}
     if(hi-lo>128){int q=qs[0]+(((qs[1]-qs[0]+128)&255)-128+((qs[2]-qs[0]+128)&255)-128)/3;q&=255;qs[0]=qs[1]=qs[2]=q;}
-    for(int j=0;j<3;j++){d->v[j].flags=j==2?PVR_CMD_VERTEX_EOL:PVR_CMD_VERTEX;d->v[j].argb=colors[j]->color;d->v[j].oargb=0;d->spec[j]=colors[j]->spec;d->env_uv[j]=colors[j]->env_uv;d->bump[j]=(colors[j]->bump&0xffffff00)|qs[j];}
+    for(int j=0;j<3;j++){d->v[j].flags=j==2?PVR_CMD_VERTEX_EOL:PVR_CMD_VERTEX;d->v[j].argb=colors[j]->color;d->v[j].oargb=0;d->spec[j]=colors[j]->spec;d->env_uv[j]=colors[j]->env_uv;d->bump[j]=(colors[j]->bump&0xffffff00)|qs[j];d->torch[j]=colors[j]->torch;}
 }
 static void render_static_quad(const StaticQuad *q){
     V n=q->n;float facing=dot(n,sub(camera,q->v[0].p));
     if(!q->two_sided&&facing<=0)return;
     if(q->two_sided&&facing<0)n=mul(n,-1);
-    if(!gallery_environment){if(camera.z>12&&forward.z>=0&&q->center.z<10.5f)return;if(camera.z<12&&forward.z<0&&q->center.z>11.5f)return;}
+    if(!gallery_environment&&(!encounter_on||room_is_industrial(room_id))){if(camera.z>12&&forward.z>=0&&q->center.z<10.5f)return;if(camera.z<12&&forward.z<0&&q->center.z>11.5f)return;}
     else if(fabsf(q->center.z-camera.z)>22)return;
     pvr_vertex_t pv[4];int valid=1;
     for(int i=0;i<4;i++){valid&=project_fast(q->v[i].p,&pv[i]);pv[i].u=q->v[i].u;pv[i].v=q->v[i].v;}
     if(valid&&reject_screen(&pv[0],&pv[1],&pv[2])&&reject_screen(&pv[2],&pv[1],&pv[3]))return;
     select_surface_light(q->center);
     CV cv[4];memset(cv,0,sizeof(cv));uint32_t angle=bump_on?bump_params(q->center,n,q->t,q->b):0;
-    for(int i=0;i<4;i++){lighting(q->v[i].p,n,&cv[i].color,&cv[i].spec,&cv[i].bump);reflection_vertex(q->v[i].p,n,&cv[i]);cv[i].bump|=angle;cv[i].u=q->v[i].u;cv[i].v=q->v[i].v;}
-    if(valid){queue_fast(&pv[0],&pv[1],&pv[2],&cv[0],&cv[1],&cv[2],0);queue_fast(&pv[2],&pv[1],&pv[3],&cv[2],&cv[1],&cv[3],0);}
+    for(int i=0;i<4;i++){lighting(q->v[i].p,n,&cv[i].color,&cv[i].spec,&cv[i].bump);cv[i].torch=torch_irradiance(q->v[i].p,n);reflection_vertex(q->v[i].p,n,&cv[i]);cv[i].bump|=angle;cv[i].u=q->v[i].u;cv[i].v=q->v[i].v;}
+    if(valid){queue_fast(&pv[0],&pv[1],&pv[2],&cv[0],&cv[1],&cv[2],q->mat);queue_fast(&pv[2],&pv[1],&pv[3],&cv[2],&cv[1],&cv[3],q->mat);}
     else{
         MV v[4];for(int i=0;i<4;i++){v[i]=q->v[i];v[i].n=n;cv[i].p=view(v[i].p);}
         MV a[3]={v[0],v[1],v[2]},b[3]={v[2],v[1],v[3]};CV ac[3]={cv[0],cv[1],cv[2]},bc[3]={cv[2],cv[1],cv[3]};
-        submit(a,q->t,q->b,0,1,ac);submit(b,q->t,q->b,0,1,bc);
+        submit(a,q->t,q->b,q->mat,1,ac);submit(b,q->t,q->b,q->mat,1,bc);
     }
 }
 static void environment(void){
-    if(encounter_on&&!room_is_industrial(room_id)){world_environment();return;}
-    if(!static_environment_ready||static_environment_mode!=encounter_on){static_quad_count=0;capture_environment=1;build_environment();capture_environment=0;static_environment_ready=1;static_environment_mode=encounter_on;}
+    if(!static_environment_ready||static_environment_mode!=encounter_on||static_environment_room!=room_id){static_quad_count=0;capture_environment=1;build_environment();capture_environment=0;static_environment_ready=1;static_environment_mode=encounter_on;static_environment_room=room_id;}
     shading_environment=1;tri_count+=static_quad_count*2;
     for(int i=0;i<static_quad_count;i++)render_static_quad(&static_quads[i]);
     if(!encounter_on&&(forward.z>0||camera.z>12))service_robot();env_tris=tri_count;shading_environment=0;
@@ -64,7 +63,7 @@ static void shade_model_vertex(int id,float s,float c){
     if(shading_environment&&!model_viewmodel)select_surface_light(v->p);
     int old_shading=shading_environment;if(cutout)shading_environment=1;
     int old_bump=bump_on,old_extra=extra_on;if(model_force_gouraud)bump_on=extra_on=0;
-    lighting(v->p,v->n,&cv->color,&cv->spec,&cv->bump);shading_environment=old_shading;
+    lighting(v->p,v->n,&cv->color,&cv->spec,&cv->bump);cv->torch=torch_irradiance(v->p,v->n);shading_environment=old_shading;
     if(cutout&&bump_on){uint32_t power=(cv->bump>>24)+((cv->bump>>16)&255);if(power>255)power=255;
         cv->color=0xff000000|(((((cv->color>>16)&255)*power)>>8)<<16)|(((((cv->color>>8)&255)*power)>>8)<<8)|(((cv->color&255)*power)>>8);}
     cv->env_uv=0;if(material_reflection[model_material])reflection_vertex(v->p,v->n,cv);

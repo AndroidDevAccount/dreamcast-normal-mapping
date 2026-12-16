@@ -31,12 +31,12 @@ void __wrap_pvr_sync_reg_buffer(void){
 typedef struct {float x,y,z;} V;
 typedef struct {V p,n;float u,v;} MV;
 typedef struct {uint16_t a,b,c,pad;V t,bn;} MF;
-typedef struct {V p;float u,v;uint32_t color,spec,bump,env_uv;} CV;
-typedef struct {pvr_vertex_t v[3];uint32_t bump[3],spec[3],env_uv[3];uint8_t mat;} DT;
+typedef struct {V p;float u,v;uint32_t color,spec,bump,env_uv;uint8_t torch;} CV;
+typedef struct {pvr_vertex_t v[3];uint32_t bump[3],spec[3],env_uv[3];uint8_t mat,torch[3];} DT;
 typedef struct {pvr_ptr_t c,n,s; pvr_poly_hdr_t base,bump,color,spec;int size,normal_size;} Tex;
 typedef struct {MV *v;MF *f;uint32_t nv,nf,bytes,flags;} Mesh;
 typedef struct {V t;float sign;} Tangent;
-typedef struct {MV v[4];V n,t,b,center;int two_sided;} StaticQuad;
+typedef struct {MV v[4];V n,t,b,center;int two_sided,mat;} StaticQuad;
 typedef struct {char dir[24],name[80];int lods;} Catalog;
 typedef struct {
     uint32_t magic,ready,frame,stage,fps100,source_triangles,visible_triangles,
@@ -60,7 +60,7 @@ static int model_force_gouraud,gallery_environment,prefer_high_normals;
 static volatile uint32_t texture_upload_checks,texture_upload_failures;
 static int procedural_walk;static float walk_s[2],walk_c[2],walk_knee_s[2],walk_knee_c[2],walk_bob;
 static volatile float procedural_motion_max;
-static StaticQuad static_quads[1600];static int static_quad_count,capture_environment,static_environment_ready,static_environment_mode=-1,quad_two_sided=1;
+static StaticQuad static_quads[1600];static int static_quad_count,capture_environment,static_environment_ready,static_environment_mode=-1,static_environment_room=-1,quad_two_sided=1;
 static matrix_t screen_matrix __attribute__((aligned(32)));
 static int shading_environment;
 static float reflection_scale=1;
@@ -74,7 +74,7 @@ static int room_id,model_material=1,model_viewmodel,weapon_kind;
 static int pause_mode,menu_choice;
 static float room_length=28,room_height=4.8f,door_cooldown;
 static void menu_draw(void),menu_input(cont_state_t *s,uint32_t pressed),menu_resume(void);
-static void world_environment(void),world_characters(void),world_update(void),world_interact(void),world_cycle_weapon(void),world_weapon(void),world_hud(void),world_gallery(int entering),world_initialize(void);
+static void __attribute__((unused)) world_environment(void);static void world_characters(void),world_update(void),world_interact(void),world_cycle_weapon(void),world_weapon(void),world_hud(void),world_gallery(int entering),world_initialize(void);
 static void world_move(V step),world_load(int next,int from_end);
 typedef struct {V p;int on;float broken_time;} Fixture;
 static Fixture fixtures[4]={{{-1.6f,4.42f,1},1,0},{{1.6f,4.42f,7},1,0},{{-1.6f,4.42f,13},1,0},{{1.6f,4.42f,19},1,0}};
@@ -250,23 +250,23 @@ static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     V l=sub(light,p);float dist=dot(l,l);l=mul(l,frsqrt(fmaxf(dist,0.000001f)));
     float power=selected_power/(1.0f+dist*(encounter_on?selected_falloff:.022f));
     if(encounter_on&&selected_is_torch){
-        /* Soft wide falloff in the bump pass so close zombies and walls stay brightly lit;
-         * the per-pixel 128x128 radial cookie pass carves the bright circular Doom 3 beam. */
-        float c=clamp((dot(mul(l,-1),forward)+.18f)/1.18f,0.32f,1.0f);
+        /* True 3D spotlight cone in the bump pass (with a soft 0.14 spill floor so large wall
+         * tiles never snap black up close); the projected cookie modulates on top by N*L. */
+        float c=clamp((dot(mul(l,-1),forward)-.45f)*(1.0f/.55f),0.14f,1.0f);
         power*=c;
     }else if(!encounter_on&&walk_mode&&flashlight){
         float cone=clamp((dot(mul(l,-1),forward)-.65f)/.35f,0,1);
         power*=cone*cone;
     }
     float nl=dot(n,l),nz=clamp(nl,0,1);
-    uint32_t ambient=encounter_on?22:48;
+    uint32_t ambient=encounter_on?18:48;
     /* PowerVR2 silicon computes k1 + k2*sin(S) + k3*cos(S)*cos(R-Q) in 8-bit wraparound.
      * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches).
-     * Tilting elevation slightly (nz_bump = nz * 0.86) gives strong front-facing brightness
+     * Tilting elevation slightly (nz_bump = nz * 0.82) gives strong front-facing brightness
      * while keeping k3 directional normal-map relief crisp even head-on under the flashlight. */
     float max_strength=(252.0f-(float)ambient)*(1.0f/255.0f);
     float strength=fminf(.95f*power,max_strength);
-    float nz_bump=nz*0.86f;
+    float nz_bump=nz*0.82f;
     int k2=(int)(255.0f*strength*nz_bump);
     int k3=nl<-.06f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz_bump*nz_bump)));
     uint32_t limit=253u-ambient;
@@ -281,6 +281,17 @@ static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     float sky=(.06f+clamp(n.y,0,1)*.20f)*(encounter_on?reflection_scale:1);
     *spec=rgb(shine+rim*.3f+sky*.65f,shine*.91f+rim*.65f+sky*.85f,shine*.76f+rim+sky);
 }
+static uint8_t torch_irradiance(V p,V n){
+    if(!encounter_on||(!flashlight&&gun_flash<=0))return 0;
+    V tl=sub(flashlight_position,p);float td2=dot(tl,tl);
+    V tdir=mul(tl,frsqrt(fmaxf(td2,0.000001f)));
+    float tnl=clamp(dot(n,tdir),0.0f,1.0f);
+    if(tnl<=0.001f)return 0;
+    float tspot=clamp((dot(mul(tdir,-1.0f),forward)-0.45f)*(1.0f/0.55f),0.0f,1.0f);
+    float gain=gun_flash>0?5.2f:3.4f;
+    float irrad=tnl*tspot*(gain/(0.40f+0.16f*td2));
+    return (uint8_t)clamp(irrad*127.5f,0.0f,255.0f);
+}
 static uint32_t bump_params(V p,V normal,V tangent,V bitangent){
     V l=sub(light,p);float q=fast_angle(dot(l,bitangent),dot(l,tangent));if(q<0)q+=2*PI;
     return (int)(q*255/(2*PI));
@@ -288,14 +299,14 @@ static uint32_t bump_params(V p,V normal,V tangent,V bitangent){
 static CV mix(CV a,CV b,float t){CV r=a;r.p=add(a.p,mul(sub(b.p,a.p),t));r.u=a.u+(b.u-a.u)*t;r.v=a.v+(b.v-a.v)*t;
     uint32_t c=0,s=0,bp=0;for(int sh=0;sh<32;sh+=8){c|=(uint32_t)((int)((a.color>>sh)&255)+((int)((b.color>>sh)&255)-(int)((a.color>>sh)&255))*t)<<sh;
         s|=(uint32_t)((int)((a.spec>>sh)&255)+((int)((b.spec>>sh)&255)-(int)((a.spec>>sh)&255))*t)<<sh;
-        bp|=(uint32_t)((int)((a.bump>>sh)&255)+((int)((b.bump>>sh)&255)-(int)((a.bump>>sh)&255))*t)<<sh;}r.color=c;r.spec=s;r.bump=bp;r.env_uv=pack_uv(unpack_u(a.env_uv)+(unpack_u(b.env_uv)-unpack_u(a.env_uv))*t,unpack_v(a.env_uv)+(unpack_v(b.env_uv)-unpack_v(a.env_uv))*t);return r;}
+        bp|=(uint32_t)((int)((a.bump>>sh)&255)+((int)((b.bump>>sh)&255)-(int)((a.bump>>sh)&255))*t)<<sh;}r.color=c;r.spec=s;r.bump=bp;r.env_uv=pack_uv(unpack_u(a.env_uv)+(unpack_u(b.env_uv)-unpack_u(a.env_uv))*t,unpack_v(a.env_uv)+(unpack_v(b.env_uv)-unpack_v(a.env_uv))*t);r.torch=(uint8_t)(a.torch+(b.torch-a.torch)*t);return r;}
 static void emit_tri(CV a,CV b,CV c,int mat,uint32_t bp){
     if(ndraw>=MAX_TRI){telemetry.overflow++;return;}
     CV q[3]={a,b,c};DT *d=&draws[ndraw];d->mat=mat;
     float xmin=10000,xmax=-10000,ymin=10000,ymax=-10000;
     for(int j=0;j<3;j++){pvr_vertex_t *v=&d->v[j];float iz=1/q[j].p.z;v->flags=j==2?PVR_CMD_VERTEX_EOL:PVR_CMD_VERTEX;
         v->x=320+q[j].p.x*430*iz;v->y=240-q[j].p.y*430*iz;v->z=iz;
-        v->u=q[j].u;v->v=q[j].v;v->argb=q[j].color;v->oargb=0;d->spec[j]=q[j].spec;d->env_uv[j]=q[j].env_uv;d->bump[j]=(q[j].bump&0xffffff00)|(bp==256?(q[j].bump&255):(bp&255));
+        v->u=q[j].u;v->v=q[j].v;v->argb=q[j].color;v->oargb=0;d->spec[j]=q[j].spec;d->env_uv[j]=q[j].env_uv;d->bump[j]=(q[j].bump&0xffffff00)|(bp==256?(q[j].bump&255):(bp&255));d->torch[j]=q[j].torch;
         xmin=fminf(xmin,v->x);xmax=fmaxf(xmax,v->x);ymin=fminf(ymin,v->y);ymax=fmaxf(ymax,v->y);}
     int q0=d->bump[0]&255,q1=d->bump[1]&255,q2=d->bump[2]&255,lo=q0,hi=q0;if(q1<lo)lo=q1;if(q2<lo)lo=q2;if(q1>hi)hi=q1;if(q2>hi)hi=q2;
     if(hi-lo>128){uint32_t angle=(q0+((((q1-q0+128)&255)-128)+(((q2-q0+128)&255)-128))/3)&255;for(int j=0;j<3;j++)d->bump[j]=(d->bump[j]&0xffffff00)|angle;}
@@ -309,7 +320,7 @@ static void submit(MV *v,V t,V b,int mat,int two_sided,const CV *cached){
     int flip=two_sided&&dot(normal,sub(camera,v[0].p))<0;if(flip)normal=mul(normal,-1);
     V center=mul(add(add(v[0].p,v[1].p),v[2].p),1.0f/3);
     uint32_t bp=cached&&mat==1?256:bump_on?bump_params(center,normal,t,b):0;CV in[6],out[6];int count=3;
-    for(int i=0;i<3;i++){if(cached)in[i]=cached[i];else{in[i].p=view(v[i].p);in[i].u=v[i].u;in[i].v=v[i].v;V n=flip?mul(v[i].n,-1):v[i].n;lighting(v[i].p,n,&in[i].color,&in[i].spec,&in[i].bump);in[i].env_uv=0;if(mat!=1)reflection_vertex(v[i].p,n,&in[i]);}}
+    for(int i=0;i<3;i++){if(cached)in[i]=cached[i];else{in[i].p=view(v[i].p);in[i].u=v[i].u;in[i].v=v[i].v;V n=flip?mul(v[i].n,-1):v[i].n;lighting(v[i].p,n,&in[i].color,&in[i].spec,&in[i].bump);in[i].torch=torch_irradiance(v[i].p,n);in[i].env_uv=0;if(mat!=1)reflection_vertex(v[i].p,n,&in[i]);}}
     // Clip the near plane instead of dropping triangles when walking through a doorway.
     int n=0;for(int i=0;i<count;i++){CV a=in[i],c=in[(i+1)%count];int ia=a.p.z>=.12f,ic=c.p.z>=.12f;
         if(ia)out[n++]=a;if(ia!=ic)out[n++]=mix(a,c,(.12f-a.p.z)/(c.p.z-a.p.z));}
@@ -317,7 +328,7 @@ static void submit(MV *v,V t,V b,int mat,int two_sided,const CV *cached){
 }
 static void quad(V p,V u,V v,int material){
     V n=norm(cross(u,v)),t=norm(u),b=norm(v);MV q[4]={{p,n,0,0},{add(p,u),n,1,0},{add(p,v),n,0,1},{add(add(p,u),v),n,1,1}};
-    if(capture_environment){if(static_quad_count>=1600){fail("Static geometry cache overflow");return;}StaticQuad *s=&static_quads[static_quad_count++];memcpy(s->v,q,sizeof(q));s->n=n;s->t=t;s->b=b;s->center=add(p,mul(add(u,v),.5f));s->two_sided=quad_two_sided;return;}
+    if(capture_environment){if(static_quad_count>=1600){fail("Static geometry cache overflow");return;}StaticQuad *s=&static_quads[static_quad_count++];memcpy(s->v,q,sizeof(q));s->n=n;s->t=t;s->b=b;s->center=add(p,mul(add(u,v),.5f));s->two_sided=quad_two_sided;s->mat=material;return;}
     MV a[3]={q[0],q[1],q[2]},c[3]={q[2],q[1],q[3]};submit(a,t,b,material,1,NULL);submit(c,t,b,material,1,NULL);tri_count+=2;
 }
 static void box(V p,V s,int mat){
@@ -339,31 +350,42 @@ static void service_robot(void){
         box(vec(i?.4f:-.57f,1.0f,z-phase-.1f),vec(.17f,.65f,.2f),0);}
 }
 static void build_environment(void){
-    // Tiled panels keep point-light directions local and permit effective room culling.
+    // Tiled 256x256 normal-mapped panels keep lighting local, FPS high, and walls razor-sharp across all 6 areas.
+    int mat=(encounter_on&&room_id==5)?3:0;
+    int has_divider=!encounter_on||room_is_industrial(room_id);
     int room=(camera.z>12)?1:0;
-    // Keep the adjacent room visible through the portal; hide only the room
-    // behind the viewer. This avoids a missing floor at the room boundary.
-    float z0=room&&forward.z>=0?11:-5,z1=!room&&forward.z<0?11:23;
+    float z0=(has_divider&&room&&forward.z>=0)?11:-5,z1=(has_divider&&!room&&forward.z<0)?11:23;
+    if(capture_environment){z0=-5;z1=23;}
     for(float z=z0;z<z1;z+=2){
-        quad(vec(-4,0,z),vec(8,0,0),vec(0,0,2),0);
-        for(int h=0;h<3;h++){quad(vec(-4,h*1.6f,z),vec(0,0,2),vec(0,1.6f,0),0);quad(vec(4,h*1.6f,z+2),vec(0,0,-2),vec(0,1.6f,0),0);}
-        quad(vec(-4,4.8f,z),vec(8,0,0),vec(0,0,2),0);
-        box(vec(-4,0,z),vec(.18f,4.8f,.18f),0);box(vec(3.82f,0,z),vec(.18f,4.8f,.18f),0);
+        quad(vec(-4,0,z),vec(8,0,0),vec(0,0,2),mat);
+        for(int h=0;h<3;h++){quad(vec(-4,h*1.6f,z),vec(0,0,2),vec(0,1.6f,0),mat);quad(vec(4,h*1.6f,z+2),vec(0,0,-2),vec(0,1.6f,0),mat);}
+        quad(vec(-4,4.8f,z),vec(8,0,0),vec(0,0,2),mat);
+        if(room_id==5&&encounter_on){
+            /* Heavy carved stone dungeon columns every 4 meters + vaulted lintels */
+            if(((int)(z+5))%4==0){
+                box(vec(-4,0,z),vec(.42f,4.8f,.42f),mat);box(vec(3.58f,0,z),vec(.42f,4.8f,.42f),mat);
+                box(vec(-4,4.25f,z),vec(8.0f,.55f,.42f),mat);
+            }
+        }else{
+            float rib=(encounter_on&&room_id==1)?.26f:.18f;
+            box(vec(-4,0,z),vec(rib,4.8f,rib),mat);box(vec(4.0f-rib,0,z),vec(rib,4.8f,rib),mat);
+            if(encounter_on&&room_id==3&&((int)(z+5))%4==0)box(vec(-4,4.35f,z),vec(8.0f,.45f,.24f),mat);
+        }
     }
-    metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);
+    if(!(encounter_on&&room_id==5)){metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);}
     if(!encounter_on){box(vec(-1.65f,0,2.0f),vec(3.3f,.65f,3),0);box(vec(-1.45f,.65f,2.2f),vec(2.9f,.1f,2.6f),0);}
-    // Door frame separating the exhibit from the service bay.
-    box(vec(-4,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(1.6f,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(-1.6f,3.4f,10.7f),vec(3.2f,1.4f,.3f),0);
-    // Subdivided 4x3 end walls + visible airlock door frames at both corridor ends
-    for(int ix=0;ix<4;ix++)for(int iy=0;iy<3;iy++){
-        quad(vec(-4+ix*2.0f,iy*1.6f,-5),vec(2,0,0),vec(0,1.6f,0),0);
-        quad(vec(-4+ix*2.0f,iy*1.6f,23),vec(2,0,0),vec(0,1.6f,0),0);
+    if(has_divider){
+        box(vec(-4,0,10.7f),vec(2.4f,4.8f,.3f),mat);box(vec(1.6f,0,10.7f),vec(2.4f,4.8f,.3f),mat);box(vec(-1.6f,3.4f,10.7f),vec(3.2f,1.4f,.3f),mat);
     }
-    // Visible airlock bulkhead frame on the exit wall (z=22.7) and entrance wall (z=-4.95)
-    box(vec(-1.7f,0,22.65f),vec(.28f,3.3f,.35f),0);box(vec(1.42f,0,22.65f),vec(.28f,3.3f,.35f),0);box(vec(-1.7f,3.15f,22.65f),vec(3.4f,.35f,.35f),0);
-    box(vec(-1.7f,0,-5.0f),vec(.28f,3.3f,.35f),0);box(vec(1.42f,0,-5.0f),vec(.28f,3.3f,.35f),0);box(vec(-1.7f,3.15f,-5.0f),vec(3.4f,.35f,.35f),0);
-    for(int i=0;i<4;i++){V p=fixtures[i].p;box(add(p,vec(-.58f,.08f,-.23f)),vec(1.16f,.17f,.46f),0);}
-    if(z1>13&&!capture_environment)service_robot();
+    // Subdivided 4x3 end walls + visible airlock/archway door frames at both corridor ends
+    for(int ix=0;ix<4;ix++)for(int iy=0;iy<3;iy++){
+        quad(vec(-4+ix*2.0f,iy*1.6f,-5),vec(2,0,0),vec(0,1.6f,0),mat);
+        quad(vec(-4+ix*2.0f,iy*1.6f,23),vec(2,0,0),vec(0,1.6f,0),mat);
+    }
+    box(vec(-1.7f,0,22.65f),vec(.28f,3.3f,.35f),mat);box(vec(1.42f,0,22.65f),vec(.28f,3.3f,.35f),mat);box(vec(-1.7f,3.15f,22.65f),vec(3.4f,.35f,.35f),mat);
+    box(vec(-1.7f,0,-5.0f),vec(.28f,3.3f,.35f),mat);box(vec(1.42f,0,-5.0f),vec(.28f,3.3f,.35f),mat);box(vec(-1.7f,3.15f,-5.0f),vec(3.4f,.35f,.35f),mat);
+    for(int i=0;i<4;i++){V p=fixtures[i].p;box(add(p,vec(-.58f,.08f,-.23f)),vec(1.16f,.17f,.46f),mat);}
+    if(z1>13&&!capture_environment&&!encounter_on)service_robot();
     env_tris=tri_count;
 }
 #include "renderer_fast.h"
@@ -407,52 +429,44 @@ static void draw_geometry(int pass){
 }
 static void draw_flashlight_cookie(void){
     if(!torchmem||!encounter_on||(!flashlight&&gun_flash<=0))return;
-    const float cx=324.0f,cy=244.0f,inv_d=1.0f/420.0f;
+    const float cx=314.0f,cy=246.0f,inv_d=1.0f/390.0f;
 #ifndef pvr_prim
     pvr_dr_state_t dr;pvr_dr_init(&dr);
 #endif
-    /* Layer 0 (DESTCOLOR+ONE): doubles underlying normal-mapped brightness across the corridor.
-     * Layer 1 (DESTCOLOR+ONE): close-range overdrive (< 4m) boosts normal-mapped zombies/walls up to 4x!
-     * Layer 2 (ONE+ONE): smooth diffuse radial beam wash that intensifies sharply at close range so
-     * close zombies and walls get WAY brighter and never turn black under the flashlight. */
-    for(int layer=0;layer<3;layer++){
-        const pvr_poly_hdr_t *hdr=layer<2?&torch_hdr:&torch_glow_hdr;
+    /* True 3D normal-aware flashlight using ONLY multiplicative DESTCOLOR+ONE on top of the
+     * PowerVR2 normal-mapped framebuffer — modulated per-vertex by d->torch[j] (N*L * cone * 1/d^2).
+     * Never paints a flat 2D white sticker over shadowed sides or distant walls!
+     * Layer 0: primary 3D spotlight boost (up to 2x).
+     * Layer 1: close-range 3D overdrive (up to 4x strictly on close front-facing surfaces). */
+    for(int layer=0;layer<2;layer++){
         int header_sent=0;
         for(int i=0;i<ndraw;i++){
             DT *d=&draws[i];
             if(d->mat==2||d->mat==6||material_is_cutout(d->mat))continue;
+            if(layer==0){if((d->torch[0]|d->torch[1]|d->torch[2])==0)continue;}
+            else{if(d->torch[0]<=128&&d->torch[1]<=128&&d->torch[2]<=128)continue;}
             pvr_vertex_t *p0=&d->v[0],*p1=&d->v[1],*p2=&d->v[2];
             float zmax=fmaxf(p0->z,fmaxf(p1->z,p2->z));
             if(zmax<0.02f)continue;
-            if(layer==1&&zmax<0.25f)continue;
             if(zmax<0.55f&&((p0->x<80&&p1->x<80&&p2->x<80)||(p0->x>568&&p1->x>568&&p2->x>568)||
                (p0->y<10&&p1->y<10&&p2->y<10)||(p0->y>478&&p1->y>478&&p2->y>478)))continue;
             if(!header_sent){
 #ifndef pvr_prim
-                pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=*hdr;pvr_dr_commit(hd);
+                pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=torch_hdr;pvr_dr_commit(hd);
 #else
-                pvr_prim(hdr,sizeof(*hdr));
+                pvr_prim(&torch_hdr,sizeof(torch_hdr));
 #endif
                 header_sent=1;
             }
             for(int j=0;j<3;j++){
                 pvr_vertex_t v=d->v[j];
-                /* Clamp projected UVs so near-clipped triangles never warp black edge texels across the screen. */
                 v.u=clamp(0.5f+(v.x-cx)*inv_d,-0.25f,1.25f);
                 v.v=clamp(0.5f+(v.y-cy)*inv_d,-0.25f,1.25f);
-                if(layer==0){
-                    float att=clamp((v.z-0.015f)*6.5f,0.0f,1.0f);
-                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?215.0f:255.0f)),bb=(int)(att*(gun_flash>0?130.0f:255.0f));
-                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
-                }else if(layer==1){
-                    float att=clamp((v.z-0.25f)*1.4f,0.0f,1.0f);
-                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?215.0f:255.0f)),bb=(int)(att*(gun_flash>0?135.0f:255.0f));
-                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
-                }else{
-                    float att=clamp(0.06f+(v.z-0.02f)*0.22f,0.0f,gun_flash>0?0.42f:0.28f);
-                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?210.0f:246.0f)),bb=(int)(att*(gun_flash>0?125.0f:255.0f));
-                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
-                }
+                int tv=d->torch[j];
+                int amt=layer==0?(tv>=128?255:(tv<<1)):(tv<=128?0:((tv-128)<<1));
+                if(amt>255)amt=255;
+                int br=amt,bg=gun_flash>0?(amt*215)>>8:amt,bb=gun_flash>0?(amt*130)>>8:amt;
+                v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
                 v.oargb=0;
 #ifndef pvr_prim
                 pvr_vertex_t *dst=(pvr_vertex_t*)pvr_dr_target(dr);*dst=v;pvr_dr_commit(dst);
@@ -474,10 +488,8 @@ static void build_torch_cookie(void){
             float val=0.0f;
             if(r<0.97f){
                 float t=1.0f-r/0.97f;
-                /* Bright, wide, smooth diffuse circular flashlight beam + subtle outer lens ring */
-                float core=powf(t,1.35f)*1.12f;
-                float ring=expf(-((r-0.72f)*(r-0.72f))/0.014f)*0.14f;
-                val=clamp(core+ring,0.0f,1.0f);
+                /* Smooth natural diffuse spotlight falloff (no artificial 2D ring/sticker edge) */
+                val=clamp(powf(t,1.45f)*1.10f,0.0f,1.0f);
             }
             if(x==0||y==0||x==127||y==127)val=0.0f;
             uint32_t c=(uint32_t)(val*15.0f+0.5f);

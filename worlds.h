@@ -48,27 +48,32 @@ static void world_load(int next,int from_end){
     if(encounter_on){for(int i=0;i<4;i++)saved_lights[room_id][i]=fixtures[i].on;light_room_ready[room_id]=1;
         if(room_id!=1){memcpy(room_enemies[room_id],game_state.enemy,sizeof(game_state.enemy));enemy_room_ready[room_id]=1;}}
     loading_screen(room_names[next]);release_world_assets();dialog_time=0;world_stats.loads++;if(next!=room_id)world_stats.transitions++;room_id=next;encounter_on=walk_mode=1;
-    if(room_is_industrial(room_id)){room_length=28;room_height=4.8f;encounter_start(0);world_stats.checks|=4;}
+    room_length=28;room_height=4.8f;
+    if(room_is_industrial(room_id)){encounter_start(0);world_stats.checks|=4;}
     else{
         unload_model();animation_active=0;free(animation_data);animation_data=NULL;animation_poses=NULL;
-        int is_corridor=(room_id==1||room_id==3);
-        room_length=is_corridor?corridor_length:28;room_height=is_corridor?corridor_height:5.18f;
-        const char *base=is_corridor?"/cd/rooms/corridor":"/cd/rooms/dungeon";char path[128];snprintf(path,sizeof(path),"%s/mesh.bin",base);load_mesh_slot(&room_mesh,path);load_material(3,base,is_corridor?512:256,256,is_corridor,0);
-        if(room_id==1){load_npc(0,"daven",vec(-1.7f,0,7));load_npc(1,"emily",vec(1.6f,0,room_length-13));world_stats.checks|=1;}
+        if(room_id==1){load_npc(0,"daven",vec(-1.7f,0,7));load_npc(1,"emily",vec(1.6f,0,15.5f));world_stats.checks|=1;}
         else if(room_id==3){encounter_start(0);world_stats.checks|=1;}
-        else{load_npc(0,"sun",vec(-2.3f,0,5));load_npc(1,"hollow",vec(2.3f,0,11));load_npc(2,"sage",vec(-2.1f,0,19));encounter_start(0);world_stats.checks|=2;}
+        else{
+            /* Load crisp 256x256 tiled carved stone wall albedo + normal map for Dungeon */
+            free_material(3);tex[3].size=256;tex[3].normal_size=256;
+            tex[3].c=load_txr("/cd/stone.rgb",256*256*2);tex[3].n=load_txr("/cd/stone.sr",256*256*2);tex[3].s=tex[0].s;
+            material_reflection[3]=0;make_headers(&tex[3],128);
+            load_npc(0,"sun",vec(-2.3f,0,5));load_npc(1,"hollow",vec(2.3f,0,11));load_npc(2,"sage",vec(-2.1f,0,18.5f));
+            encounter_start(0);world_stats.checks|=2;
+        }
     }
     if(room_id!=1){
         if(enemy_room_ready[room_id])memcpy(game_state.enemy,room_enemies[room_id],sizeof(game_state.enemy));
-        else if(room_id==5){game_state.enemy[0]=(Enemy){.p={1.4f,0,16},.heading=PI,.hp=3};game_state.enemy[1]=(Enemy){.hp=0,.dead=10};enemy_room_ready[room_id]=1;}
-        else if(room_id==3){game_state.enemy[0]=(Enemy){.p={-1.4f,0,12},.heading=PI,.hp=3};game_state.enemy[1]=(Enemy){.p={1.5f,0,25},.heading=PI,.time=.5f,.hp=3};enemy_room_ready[room_id]=1;}
+        else if(room_id==5){game_state.enemy[0]=(Enemy){.p={1.4f,0,15},.heading=PI,.hp=3};game_state.enemy[1]=(Enemy){.hp=0,.dead=10};enemy_room_ready[room_id]=1;}
+        else if(room_id==3){game_state.enemy[0]=(Enemy){.p={-1.4f,0,6.5f},.heading=PI,.hp=3};game_state.enemy[1]=(Enemy){.p={1.5f,0,15.5f},.heading=PI,.time=.5f,.hp=3};enemy_room_ready[room_id]=1;}
         else if(room_id==2||room_id==4){game_state.enemy[0]=(Enemy){.p={1.4f,0,5.5f},.heading=PI,.hp=3};game_state.enemy[1]=(Enemy){.p={-1.5f,0,14.5f},.heading=PI,.time=.7f,.hp=3};enemy_room_ready[room_id]=1;}
     }
     for(int i=0;i<4;i++){
         int def_on=(room_id==4)?(i==0||i==2):(room_id==2)?(i!=1):1;
         fixtures[i].on=light_room_ready[room_id]?saved_lights[room_id][i]:def_on;
         fixtures[i].broken_time=0;
-        fixtures[i].p=vec(i&1?1.6f:-1.6f,room_height-.38f,room_is_industrial(room_id)?1+i*6:-2+room_length*(i+.5f)/4);
+        fixtures[i].p=vec(i&1?1.6f:-1.6f,room_height-.38f,1+i*6);
     }
     static_environment_ready=0;
     camera=vec(0,1.7f,from_end?room_length-7.5f:-2.8f);yaw=from_end?PI:0;pitch=0;door_cooldown=1.2f;game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
@@ -144,7 +149,7 @@ static void world_test_control(uint32_t f){
     if(f==12)world_test_capture(1);
     if(f==20){camera.z=22;world_interact();camera=vec(-1.7f,1.7f,2);}
     if(f==32)world_test_capture(2);
-    if(f==44){camera=vec(1.6f,1.7f,room_length-19);yaw=0;}
+    if(f==44){camera=vec(1.6f,1.7f,11.5f);yaw=0;}
     if(f==58)world_test_capture(3);
     if(f==70){world_load(5,0);camera=vec(0,1.7f,4.5f);}
     if(f==82)world_test_capture(4);

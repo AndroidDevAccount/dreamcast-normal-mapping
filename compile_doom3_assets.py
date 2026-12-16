@@ -32,7 +32,11 @@ def find_albedo(src_dir: Path) -> Path:
             return p
     raise FileNotFoundError(f'No albedo found in {src_dir}')
 
-# Install welded zombie normal map into m3/n0.sr (matched to encounter/zombie.bin!)
+# Install matched zombie albedo (with AO) and 512x512 Doom 3 normal map into m3/
+z_albedo = DOOM3 / 'zombie' / 'albedo-ao-512.png'
+if z_albedo.exists():
+    texture(Image.open(z_albedo).convert('RGB'), CD / 'm3' / 'c0.rgb', 512)
+    print('Installed AO-enriched 512x512 zombie albedo -> build/cdroot/m3/c0.rgb')
 z_norm = DOOM3 / 'zombie' / 'normal-doom3.png'
 if z_norm.exists():
     texture(Image.open(z_norm).convert('RGB'), CD / 'm3' / 'n0.sr', 512, 'bump')

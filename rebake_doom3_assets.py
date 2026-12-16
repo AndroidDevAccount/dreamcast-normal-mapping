@@ -16,7 +16,7 @@ OUT_ROOT.mkdir(parents=True, exist_ok=True)
 
 # (name, source_dir_rel, high_s9m, high_norm_candidates, target_tris, bake_size, weld_dist, protect_head)
 JOBS = [
-    ('zombie',       'build/zombie',                  'lod2.s9m', ['normal-lod2.png', 'normal-lod0.png'], 1200, 512, 0.0020, False),
+    ('zombie',       'build/zombie',                  'lod2.s9m', ['../doom3-assets/zombie/source-normal-atlas-2k.png', 'normal-lod2.png'], 1800, 512, 0.0015, True),
     ('emily',        'build/r4-assets/emily',         'lod2.s9m', ['normal-lod2.png', 'normal-lod0.png'], 1500, 512, 0.0015, True),
     ('daven',        'build/revised-assets/daven',    'lod2.s9m', ['normal-lod2.png', 'normal-lod0.png'], 1300, 512, 0.0015, False),
     ('sun',          'build/sun',                     'lod2.s9m', ['normal-lod2.png', 'normal.png'],      1300, 512, 0.0015, False),
@@ -91,7 +91,7 @@ def run_job(job):
         tex = nodes.new('ShaderNodeTexImage')
         tex.image = img
         nmap = nodes.new('ShaderNodeNormalMap')
-        nmap.inputs['Strength'].default_value = 1.0
+        nmap.inputs['Strength'].default_value = 1.75 if name == 'zombie' else 1.25
         links.new(tex.outputs['Color'], nmap.inputs['Color'])
         links.new(nmap.outputs['Normal'], bsdf.inputs['Normal'])
     high.data.materials.append(hi_mat)
@@ -121,7 +121,7 @@ def run_job(job):
         dec = low.modifiers.new('Doom3LOD', 'DECIMATE')
         dec.ratio = max(0.02, min(1.0, target_tris / float(seed_tris)))
         dec.use_collapse_triangulate = True
-        if name in ('emily', 'daven', 'corridor', 'dungeon'):
+        if name in ('zombie', 'emily', 'daven', 'corridor', 'dungeon'):
             dec.delimit = {'UV'}
         if protect_head:
             zs = [v.co.z for v in low.data.vertices]

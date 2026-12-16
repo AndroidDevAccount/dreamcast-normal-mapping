@@ -220,8 +220,8 @@ static void update_camera(void){
     mat_load(&screen_matrix);
     selected_power=1;selected_color=vec(.86f,.90f,.96f);reflection_scale=1;
     light=vec(sinf(light_angle)*3.6f,light_y,3.5f-cosf(light_angle)*3.6f);
-    if(walk_mode&&flashlight)light=add(camera,mul(right,0.3f));
-    flashlight_position=add(camera,mul(right,.25f));
+    if(walk_mode&&flashlight)light=add(camera,add(mul(right,-.48f),mul(up,-.26f)));
+    flashlight_position=add(camera,add(add(mul(right,-.48f),mul(up,-.26f)),mul(forward,.25f)));
 }
 static int room_is_industrial(int id){return id==0||id==2||id==4;}
 static void select_surface_light(V p){
@@ -250,11 +250,14 @@ static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     float nl=dot(n,l),nz=clamp(nl,0,1);
     uint32_t ambient=encounter_on?12:48;
     /* PowerVR2 silicon computes k1 + k2*sin(S) + k3*cos(S)*cos(R-Q) in 8-bit wraparound.
-     * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches). */
+     * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches).
+     * Tilting elevation slightly (nz_bump = nz * 0.72) keeps k3 directional bump relief strong
+     * even on front-facing surfaces hit directly by the flashlight! */
     float max_strength=(252.0f-(float)ambient)*(1.0f/255.0f);
-    float strength=fminf(.86f*power,max_strength);
-    int k2=(int)(255.0f*strength*nz);
-    int k3=nl<-.04f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz*nz)));
+    float strength=fminf(.90f*power,max_strength);
+    float nz_bump=nz*0.72f;
+    int k2=(int)(255.0f*strength*nz_bump);
+    int k3=nl<-.04f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz_bump*nz_bump)));
     uint32_t limit=253u-ambient;
     if((uint32_t)(k2*k2+k3*k3)>limit*limit){k2=(k2*248)>>8;k3=(k3*248)>>8;}
     *bp=(ambient<<24)|((uint32_t)clamp(k2,0,255)<<16)|((uint32_t)clamp(k3,0,255)<<8);

@@ -154,8 +154,8 @@ static void make_headers(Tex *t,int specsize){
     pvr_poly_cxt_txr(&c,PVR_LIST_OP_POLY,PVR_TXRFMT_RGB565|PVR_TXRFMT_TWIDDLED,t->size,t->size,t->c,PVR_FILTER_BILINEAR);
     c.gen.culling=PVR_CULLING_NONE;pvr_poly_compile(&t->base,&c);
     int normal_size=t->normal_size?t->normal_size:t->size;
-    /* Angular R/S texels must not blend across the azimuth wrap seam. */
-    pvr_poly_cxt_txr(&c,PVR_LIST_OP_POLY,PVR_TXRFMT_BUMP|PVR_TXRFMT_TWIDDLED,normal_size,normal_size,t->n,PVR_FILTER_NONE);
+    /* Bilinear filtering eliminates PS1-style blocky pixelation on close-up normal-mapped characters. */
+    pvr_poly_cxt_txr(&c,PVR_LIST_OP_POLY,PVR_TXRFMT_BUMP|PVR_TXRFMT_TWIDDLED,normal_size,normal_size,t->n,PVR_FILTER_BILINEAR);
     c.gen.culling=PVR_CULLING_NONE;c.gen.specular=PVR_SPECULAR_ENABLE;c.gen.alpha=PVR_ALPHA_DISABLE;
     c.txr.env=PVR_TXRENV_DECAL;c.blend.src=PVR_BLEND_ONE;c.blend.dst=PVR_BLEND_ZERO;pvr_poly_compile(&t->bump,&c);
     pvr_poly_cxt_txr(&c,PVR_LIST_TR_POLY,PVR_TXRFMT_RGB565|PVR_TXRFMT_TWIDDLED,t->size,t->size,t->c,PVR_FILTER_BILINEAR);
@@ -220,10 +220,10 @@ static void update_camera(void){
     mat_load(&screen_matrix);
     selected_power=1;selected_color=vec(.86f,.90f,.96f);reflection_scale=1;
     light=vec(sinf(light_angle)*3.6f,light_y,3.5f-cosf(light_angle)*3.6f);
-    if(walk_mode&&flashlight)light=add(camera,add(mul(right,-.16f),mul(up,-.10f)));
-    /* Place flashlight origin slightly behind the camera so close zombies, weapons,
-     * and near walls NEVER get behind the light or collapse to black dot(n,l)<0. */
-    flashlight_position=add(camera,add(add(mul(right,-.16f),mul(up,-.10f)),mul(forward,-.35f)));
+    if(walk_mode&&flashlight)light=add(camera,add(mul(right,-.26f),mul(up,-.14f)));
+    /* Place flashlight origin behind & left of camera so close zombies never slip behind the light
+     * while the left-hand angle sweeps dramatic 3D normal-map relief across muscles and masks. */
+    flashlight_position=add(camera,add(add(mul(right,-.26f),mul(up,-.14f)),mul(forward,-.35f)));
 }
 static int room_has_divider(int id){return id==1;}
 static int room_is_stone(int id){return id==3||id==4;}
@@ -265,11 +265,11 @@ static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     uint32_t ambient=encounter_on?18:48;
     /* PowerVR2 silicon computes k1 + k2*sin(S) + k3*cos(S)*cos(R-Q) in 8-bit wraparound.
      * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches).
-     * Tilting elevation slightly (nz_bump = nz * 0.82) gives strong front-facing brightness
-     * while keeping k3 directional normal-map relief crisp even head-on under the flashlight. */
+     * Tilting elevation (nz_bump = nz * 0.66) drives strong k3 = 0.75 directional bump relief
+     * so muscles, scars, stone bricks, and face details pop dramatically in 3D under the flashlight. */
     float max_strength=(252.0f-(float)ambient)*(1.0f/255.0f);
     float strength=fminf(.95f*power,max_strength);
-    float nz_bump=nz*0.82f;
+    float nz_bump=nz*0.66f;
     int k2=(int)(255.0f*strength*nz_bump);
     int k3=nl<-.06f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz_bump*nz_bump)));
     uint32_t limit=253u-ambient;

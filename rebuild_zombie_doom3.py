@@ -21,7 +21,17 @@ CELLS = [
     ('Weapon',     4, 'Texture_Weapon'),
     ('Legs',       5, 'Texture_Legs'),
 ]
-COLS, ROWS, MARGIN = 3, 2, 0.015
+# Hero-Priority UV boxes (u0, v0, u1, v1) in Blender UV space (v=0 bottom, v=1 top):
+# Body gets 286x328 px (>2.1x more chest/muscle detail!), Mask gets 225x225 px!
+HERO_BOX = {
+    0: (0.00, 0.36, 0.56, 1.00),  # Body (Chest, Shoulders, Abs, Back)
+    3: (0.56, 0.56, 1.00, 1.00),  # Mask (Iron Face Mask)
+    2: (0.56, 0.24, 1.00, 0.56),  # Armor (Gauntlets & Spikes)
+    5: (0.00, 0.00, 0.44, 0.36),  # Legs (Pants & Boots)
+    4: (0.44, 0.00, 0.72, 0.24),  # Weapon (Spiked Club)
+    1: (0.72, 0.00, 1.00, 0.24),  # Belt_Bolts
+}
+MARGIN = 0.008
 
 def match_cell(mat_name):
     n = (mat_name or '').lower()
@@ -98,7 +108,7 @@ for label, cell_idx, prefix in CELLS:
     tex = nodes.new('ShaderNodeTexImage')
     tex.image = img
     nmap = nodes.new('ShaderNodeNormalMap')
-    nmap.inputs['Strength'].default_value = 1.65
+    nmap.inputs['Strength'].default_value = 2.55
     links.new(tex.outputs['Color'], nmap.inputs['Color'])
     links.new(nmap.outputs['Normal'], bsdf.inputs['Normal'])
     cell_mats[cell_idx] = mat
@@ -145,11 +155,11 @@ bpy.context.collection.objects.link(low)
 
 low_uv = low.data.uv_layers.active.data
 for poly, cidx in zip(low.data.polygons, poly_cells):
-    cx, cy = cidx % COLS, cidx // COLS
+    u0, v0, u1, v1 = HERO_BOX[cidx]
     for li in poly.loop_indices:
         u, v = low_uv[li].uv
-        u_atlas = (cx + MARGIN + (1.0 - 2.0 * MARGIN) * u) / COLS
-        v_atlas = (cy + MARGIN + (1.0 - 2.0 * MARGIN) * v) / ROWS
+        u_atlas = (u0 + MARGIN) + ((u1 - u0) - 2.0 * MARGIN) * u
+        v_atlas = (v0 + MARGIN) + ((v1 - v0) - 2.0 * MARGIN) * v
         low_uv[li].uv = (u_atlas, v_atlas)
 
 # Weld coincident vertices while preserving per-loop UV seams
@@ -167,15 +177,15 @@ bpy.context.view_layer.objects.active = low
 low.data.calc_loop_triangles()
 seed_tris = len(low.data.loop_triangles)
 
-# Protect head/mask and upper torso while decimating to ~1,800 tris with UV seam delimiting!
+# Protect head/mask and upper torso while decimating to ~3,200 crisp tris with UV seam delimiting!
 vg = low.vertex_groups.new(name='ProtectHeadBody')
 for v in low.data.vertices:
     # z in [0..3.0]: head/mask > 2.25, chest 1.4..2.25
-    w = 0.20 if v.co.z >= 2.25 else (0.55 if v.co.z >= 1.40 else 1.0)
+    w = 0.15 if v.co.z >= 2.25 else (0.45 if v.co.z >= 1.40 else 1.0)
     vg.add([v.index], w, 'REPLACE')
 
 dec = low.modifiers.new('Doom3Zombie', 'DECIMATE')
-dec.ratio = max(0.02, min(1.0, 1800.0 / float(seed_tris)))
+dec.ratio = max(0.02, min(1.0, 2400.0 / float(seed_tris)))
 dec.use_collapse_triangulate = True
 dec.delimit = {'UV'}
 dec.vertex_group = vg.name

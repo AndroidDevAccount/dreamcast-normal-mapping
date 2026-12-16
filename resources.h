@@ -31,6 +31,12 @@ static void render_slot(MeshSlot *slot,int material,V offset,float heading,float
     render_model_instance(offset,heading,scale);
     bind_mesh(previous);model_material=old_mat;animation_active=old_animation;shading_environment=old_shading;
 }
+static void render_slot_anim(MeshSlot *slot,int material,V offset,float heading,float scale,int anim){
+    if(!slot->m.v)return;MeshSlot previous=mesh_binding();int old_mat=model_material,old_animation=animation_active,old_shading=shading_environment;
+    bind_mesh(*slot);model_material=material;animation_active=anim;shading_environment=0;
+    render_model_instance(offset,heading,scale);
+    bind_mesh(previous);model_material=old_mat;animation_active=old_animation;shading_environment=old_shading;
+}
 static uint32_t texture_allocation(void){
     uint32_t bytes=256*256*2+64*64*2;
     for(int i=0;i<32;i++){Tex *t=&tex[i];if(t->c)bytes+=t->size*t->size*2;if(t->n){int n=t->normal_size?t->normal_size:t->size;bytes+=n*n*2;}if(t->s&&(i==0||t->s!=tex[0].s))bytes+=(i==1?256*256:128*128)*2;}

@@ -8,6 +8,7 @@ static float corridor_length=28.0f,corridor_height=4.8f;
 static V gallery_return_camera;static float gallery_return_yaw,gallery_return_pitch;static Fixture gallery_return_lights[4];
 static V npc_positions[4];static float npc_scale[4];static int npc_material[4]={4,5,10,11};static int npc_count,room_before_gallery,dialog_actor,dialog_line;
 static V npc_home[4];static int npc_rig[4],npc_spin[4];static const char *npc_names[4];static volatile uint32_t knight_draws;
+static float daven_anim_t,daven_yaw;static int daven_walking,daven_dir=1;
 #define WORLD_ROOM_COUNT 7
 static Enemy room_enemies[WORLD_ROOM_COUNT][2];static int enemy_room_ready[WORLD_ROOM_COUNT];
 static int saved_lights[WORLD_ROOM_COUNT][4],light_room_ready[WORLD_ROOM_COUNT];
@@ -51,7 +52,14 @@ static void loading_screen(const char *name){
     pvr_wait_ready();pvr_scene_begin();pvr_list_begin(PVR_LIST_OP_POLY);pvr_list_finish();pvr_list_begin(PVR_LIST_TR_POLY);
     rect(&ui_hdr,0,0,640,480,0xff080e14,1,0,0,0,0);text(42,195,"OPENING DOOR / LOADING AREA",0xff9bdecc);text(42,226,name,0xffc3d1dd);pvr_list_finish();pvr_scene_finish();pvr_wait_ready();
 }
-static void load_npc(int slot,const char *name,const char *label,V position){char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);load_mesh_slot(&npc_mesh[slot],path);int is_sage=strcmp(name,"sage")==0;int color=is_sage?128:256,normal=is_sage?128:256;load_material(npc_material[slot],base,color,normal,0,128);npc_positions[slot]=npc_home[slot]=position;npc_rig[slot]=strcmp(name,"sun")==0?1:strcmp(name,"hollow")==0?2:0;npc_spin[slot]=0;npc_scale[slot]=strcmp(name,"sun")==0?.95f:.62f;npc_names[slot]=label;if(strcmp(name,"hollow")==0)npc_mesh[slot].m.flags|=2;npc_count=slot+1;}
+static void load_npc(int slot,const char *name,const char *label,V position){char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);load_mesh_slot(&npc_mesh[slot],path);int is_sage=strcmp(name,"sage")==0;int is_daven=strcmp(name,"daven")==0;int color=is_daven?512:is_sage?128:256,normal=is_daven?512:is_sage?128:256;load_material(npc_material[slot],base,color,normal,0,is_daven||strcmp(name,"emily")==0?0:128);npc_positions[slot]=npc_home[slot]=position;npc_rig[slot]=strcmp(name,"sun")==0?1:strcmp(name,"hollow")==0?2:0;npc_spin[slot]=0;npc_scale[slot]=strcmp(name,"sun")==0?.95f:.62f;npc_names[slot]=label;if(strcmp(name,"hollow")==0)npc_mesh[slot].m.flags|=2;npc_count=slot+1;}
+static void load_npc_anim(const char *path,uint32_t expected_nv){
+    free(animation_data);animation_data=NULL;animation_poses=NULL;size_t bytes;
+    animation_data=load_file(path,&bytes);
+    if(animation_data){uint32_t *h=(uint32_t*)animation_data;
+        if(bytes<24||memcmp(h,"S9A1",4)||h[1]!=expected_nv||bytes!=24+(size_t)h[1]*(h[2]+h[3])*18){fail("NPC anim mismatch");free(animation_data);animation_data=NULL;}
+        else{animation_walk_frames=h[2];animation_attack_frames=h[3];memcpy(&animation_walk_duration,animation_data+16,4);memcpy(&animation_attack_duration,animation_data+20,4);animation_poses=(const int16_t*)(animation_data+24);}}
+}
 static void load_exhibit(int slot,const char *name,const char *label,V position,float scale,int spin,int double_sided){
     char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);
     load_mesh_slot(&npc_mesh[slot],path);load_material(npc_material[slot],base,256,256,0,0);
@@ -97,8 +105,10 @@ static void world_load(int next,int from_spoke){
         /* Spoke 1: Doom 3 Zombie Containment Bay */
         encounter_start(0);world_stats.checks|=4;
     }else if(room_id==2){
-        /* Spoke 2: Crew Transit Bay (Daven & Emily) */
-        load_npc(0,"daven","DAVEN",vec(-1.7f,0,6.5f));load_npc(1,"emily","EMILY",vec(1.6f,0,14.5f));
+        /* Spoke 2: Crew Transit Bay (Hero 512x512 Animated Daven & 512x512 Emily) */
+        load_npc(0,"daven","DAVEN",vec(-1.4f,0,6.0f));load_npc(1,"emily","EMILY",vec(1.5f,0,14.5f));
+        load_npc_anim("/cd/npc/daven.anim",npc_mesh[0].m.nv);
+        daven_anim_t=0;daven_yaw=PI;daven_walking=1;daven_dir=1;
         world_stats.checks|=1;
     }else if(room_id==3){
         /* Spoke 3: Castle Excavation Dungeon (Sun Knight, Hollowmourn, Green Sage + Zombie) */
@@ -165,11 +175,33 @@ static void world_initialize(void){
     world_tick_stats();
 }
 static void world_environment(void){V offset=vec(0,room_id==3?-.18f:0,room_length*.5f-5);float scale=room_height/3;room_clip_select(offset,scale);render_slot(&room_mesh,3,offset,PI,scale,1);render_face_subset=NULL;render_project_mark=NULL;render_subset_count=0;env_tris=tri_count;}
+static void set_daven_pose(void){
+    if(!animation_poses)return;
+    active_fall=0;fall_s=0;fall_c=1;
+    if(daven_walking){
+        float f=daven_anim_t/fmaxf(.2f,animation_walk_duration)*animation_walk_frames;
+        while(f>=animation_walk_frames)f-=animation_walk_frames;
+        int i=(int)f;active_pose0=i;active_pose1=(i+1)%animation_walk_frames;active_pose_mix=f-i;
+    }else{
+        float f=daven_anim_t/fmaxf(.2f,animation_attack_duration)*animation_attack_frames;
+        while(f>=animation_attack_frames)f-=animation_attack_frames;
+        int i=(int)f;active_pose0=animation_walk_frames+i;active_pose1=animation_walk_frames+((i+1)%animation_attack_frames);active_pose_mix=f-i;
+    }
+    pose_pos_t=active_pose_mix*(1.0f/4096.0f);pose_pos_u=(1.0f-active_pose_mix)*(1.0f/4096.0f);
+    pose_nrm_t=active_pose_mix*(1.0f/32767.0f);pose_nrm_u=(1.0f-active_pose_mix)*(1.0f/32767.0f);
+}
 static void world_characters(void){
     for(int i=0;i<npc_count;i++){V p=npc_positions[i];if(dot(sub(p,camera),sub(p,camera))>20*20)continue;
         float angle=PI;
-        if(room_id==2)angle=fast_angle(camera.x-p.x,camera.z-p.z);
-        else if(npc_spin[i])angle=PI+game_state.clock*.55f;
+        if(room_id==2&&i==0){
+            set_daven_pose();
+            render_slot_anim(&npc_mesh[0],npc_material[0],p,daven_yaw,npc_scale[0],animation_poses!=NULL);
+            world_stats.npc_draws++;continue;
+        }
+        if(room_id==2){
+            angle=fast_angle(camera.x-p.x,camera.z-p.z);
+            p.y+=sinf(game_state.clock*2.1f)*.014f;
+        }else if(npc_spin[i])angle=PI+game_state.clock*.55f;
         if(npc_rig[i]){set_procedural_walk(npc_rig[i],game_state.clock*4.8f+i*PI);angle=cosf(game_state.clock*.4f+i*PI)>=0?0:PI;knight_draws++;}
         render_slot(&npc_mesh[i],npc_material[i],p,angle,npc_scale[i],0);procedural_walk=0;world_stats.npc_draws++;}
 }
@@ -189,6 +221,25 @@ static void world_interact(void){
 }
 static void world_cycle_weapon(void){weapon_kind=(weapon_kind+1)%3;load_weapon();world_stats.weapon_switches++;if(world_stats.weapon_switches>=2)world_stats.checks|=16;}
 static void world_update(void){
+    if(room_id==2&&npc_count>0){
+        /* Daven patrols smoothly along his bay; when player walks close (<3.2m), he stops, turns to face you, and breathes/looks around! */
+        V d=sub(camera,npc_positions[0]);float d2=d.x*d.x+d.z*d.z;
+        daven_anim_t+=dt;
+        if(d2<3.2f*3.2f){
+            daven_walking=0;
+            float target_yaw=fast_angle(d.x,d.z);
+            float diff=target_yaw-daven_yaw;while(diff>PI)diff-=2*PI;while(diff<-PI)diff+=2*PI;
+            daven_yaw+=diff*clamp(dt*4.5f,0,1);
+        }else{
+            daven_walking=1;
+            npc_positions[0].z+=daven_dir*dt*.85f;
+            if(npc_positions[0].z>9.2f){npc_positions[0].z=9.2f;daven_dir=-1;}
+            if(npc_positions[0].z<3.8f){npc_positions[0].z=3.8f;daven_dir=1;}
+            float target_yaw=daven_dir>0?0.0f:PI;
+            float diff=target_yaw-daven_yaw;while(diff>PI)diff-=2*PI;while(diff<-PI)diff+=2*PI;
+            daven_yaw+=diff*clamp(dt*5.0f,0,1);
+        }
+    }
     if(room_id==3)for(int i=0;i<npc_count;i++)if(npc_rig[i])npc_positions[i]=add(npc_home[i],vec(0,0,sinf(game_state.clock*.4f+i*PI)*1.7f));
     dialog_time=fmaxf(0,dialog_time-dt);game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
     encounter_stats.alive=0;encounter_stats.player_hp=game_state.hp;encounter_stats.ammo=game_state.ammo;encounter_stats.broken_lights=4-__builtin_popcount(live_lights());
@@ -241,8 +292,8 @@ static void world_test_capture(int n){telemetry.capture_sequence=0;capture(0);ca
 static void world_test_control(uint32_t f){
     encounter_freeze=1;
     if(f==12)world_test_capture(1); /* Circular Hub Rotunda */
-    if(f==20){world_load(2,0);camera=vec(1.6f,1.7f,10.5f);yaw=0;}
-    if(f==32)world_test_capture(2); /* Spoke 2: Emily & Daven */
+    if(f==20){world_load(2,0);camera=vec(-1.4f,1.62f,4.55f);yaw=0;}
+    if(f==32)world_test_capture(2); /* Spoke 2: Close-up of Hero Daven's Face! */
     if(f==44){world_load(3,0);camera=vec(0,1.7f,4.5f);yaw=0;}
     if(f==58)world_test_capture(3); /* Spoke 3: Castle Dungeon (Knights) */
     if(f==70){camera=vec(-1.5f,1.7f,16.5f);yaw=0;world_interact();}

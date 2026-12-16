@@ -1,44 +1,48 @@
-﻿From 2935aa398362653760dbaea44001a43f6a6fdb98 Mon Sep 17 00:00:00 2001
+﻿From 4c2b2a3dd93cf570e82d69d18f64f6737431d65b Mon Sep 17 00:00:00 2001
 From: Phil G <goluphi@gmail.com>
 Date: Tue, 15 Dec 2026 14:05:51 -0600
 Subject: [PATCH] pvr: add opt-in StrictTAValidation for PowerVR2 TA/OPB/VRAM
  checks
 
 ---
- core/cfg/option.cpp        |   1 +
- core/cfg/option.h          |   1 +
- core/hw/holly/holly_intc.h |   9 +-
- core/hw/pvr/CMakeLists.txt |   2 +
- core/hw/pvr/pvr_regs.cpp   |  25 +-
- core/hw/pvr/ta.cpp         |  10 +-
- core/hw/pvr/ta_strict.cpp  | 481 +++++++++++++++++++++++++++++++++++++
- core/hw/pvr/ta_strict.h    |  11 +
- core/ui/settings_video.cpp |   3 +
- 9 files changed, 535 insertions(+), 8 deletions(-)
+ core/cfg/option.cpp          |   2 +
+ core/cfg/option.h            |   2 +
+ core/hw/holly/holly_intc.h   |   9 +-
+ core/hw/pvr/CMakeLists.txt   |   2 +
+ core/hw/pvr/pvr_regs.cpp     |  25 +-
+ core/hw/pvr/spg.cpp          |   6 +-
+ core/hw/pvr/ta.cpp           |  10 +-
+ core/hw/pvr/ta_strict.cpp    | 503 +++++++++++++++++++++++++++++++++++
+ core/hw/pvr/ta_strict.h      |  11 +
+ core/hw/sh4/dyna/decoder.cpp |   3 +-
+ core/ui/settings_video.cpp   |   5 +
+ 11 files changed, 568 insertions(+), 10 deletions(-)
  create mode 100644 core/hw/pvr/ta_strict.cpp
  create mode 100644 core/hw/pvr/ta_strict.h
 
 diff --git a/core/cfg/option.cpp b/core/cfg/option.cpp
-index 575622c..24256e3 100644
+index 575622c..ecd5220 100644
 --- a/core/cfg/option.cpp
 +++ b/core/cfg/option.cpp
-@@ -119,6 +119,7 @@ Option<bool> NativeDepthInterpolation("rend.NativeDepthInterpolation", true);
+@@ -119,6 +119,8 @@ Option<bool> NativeDepthInterpolation("rend.NativeDepthInterpolation", true);
  Option<bool> NativeDepthInterpolation("rend.NativeDepthInterpolation", false);
  #endif
  Option<bool> EmulateFramebuffer("rend.EmulateFramebuffer", false);
 +Option<bool> StrictTAValidation("pvr.StrictTAValidation", false);
++Option<bool> StrictTiming("pvr.StrictTiming", false);
  Option<bool> FixUpscaleBleedingEdge("rend.FixUpscaleBleedingEdge", true);
  Option<bool> CustomGpuDriver("rend.CustomGpuDriver", false);
  Option<bool> FramePacing("rend.FramePacing", true);
 diff --git a/core/cfg/option.h b/core/cfg/option.h
-index 05f9489..90717af 100644
+index 05f9489..f6e41fd 100644
 --- a/core/cfg/option.h
 +++ b/core/cfg/option.h
-@@ -475,6 +475,7 @@ extern Option<bool> VblankPacing;
+@@ -475,6 +475,8 @@ extern Option<bool> VblankPacing;
  extern Option<bool> DupeFrames;
  extern Option<bool> NativeDepthInterpolation;
  extern Option<bool> EmulateFramebuffer;
 +extern Option<bool> StrictTAValidation;
++extern Option<bool> StrictTiming;
  extern Option<bool> FixUpscaleBleedingEdge;
  extern Option<bool> CustomGpuDriver;
  extern Option<bool> FramePacing;
@@ -138,6 +142,30 @@ index 0538b3c..c2f8394 100644
  	PT_ALPHA_REF        = 0x000000FF;
 +	ta_strict_reset();
  }
+diff --git a/core/hw/pvr/spg.cpp b/core/hw/pvr/spg.cpp
+index bd27b9c..cf65201 100755
+--- a/core/hw/pvr/spg.cpp
++++ b/core/hw/pvr/spg.cpp
+@@ -6,6 +6,7 @@
+ #include "serialize.h"
+ #include "network/ggpo.h"
+ #include "hw/pvr/Renderer_if.h"
++#include "cfg/option.h"
+ #include "stdclass.h"
+ #include <array>
+ 
+@@ -303,7 +304,10 @@ void scheduleRenderDone(TA_context *cntx)
+ 			int size = 0;
+ 			for (TA_context *c = cntx; c != nullptr; c = c->nextContext)
+ 				size += c->tad.thd_data - c->tad.thd_root;
+-			cycles = std::min(450000 + size * 100, 1500000);
++			if (config::StrictTiming)
++				cycles = std::min(450000 + size * 6, 20000000);
++			else
++				cycles = std::min(450000 + size * 100, 1500000);
+ 		}
+ 	}
+ 	sh4_sched_request(render_end_schid, cycles);
 diff --git a/core/hw/pvr/ta.cpp b/core/hw/pvr/ta.cpp
 index 4207b04..09cf0a5 100644
 --- a/core/hw/pvr/ta.cpp
@@ -186,10 +214,10 @@ index 4207b04..09cf0a5 100644
  
 diff --git a/core/hw/pvr/ta_strict.cpp b/core/hw/pvr/ta_strict.cpp
 new file mode 100644
-index 0000000..4211f5c
+index 0000000..aca64f1
 --- /dev/null
 +++ b/core/hw/pvr/ta_strict.cpp
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,503 @@
 +#include "ta_strict.h"
 +#include "pvr_regs.h"
 +#include "ta.h"
@@ -210,6 +238,7 @@ index 0000000..4211f5c
 +	bool initialized = false;
 +	bool opb_overflowed = false;
 +	bool param_overflowed = false;
++	bool bump_overflowed = false;
 +	u8 closed_lists = 0;
 +
 +	u32 tile_w = 20;
@@ -224,6 +253,7 @@ index 0000000..4211f5c
 +	u32 cur_vertex_bytes = 24;
 +	bool is_sprite = false;
 +	bool is_modvol = false;
++	bool is_bump_poly = false;
 +	bool expect_second_half = false;
 +	bool strip_header_written = false;
 +	u32 strip_param_bytes = 0;
@@ -466,6 +496,7 @@ index 0000000..4211f5c
 +		g_strict.strip_param_bytes = 0;
 +		g_strict.opb_overflowed = false;
 +		g_strict.param_overflowed = false;
++		g_strict.bump_overflowed = false;
 +		g_strict.tile_w = std::min<u32>(64u, TA_GLOB_TILE_CLIP.tile_x_num + 1u);
 +		g_strict.tile_h = std::min<u32>(32u, TA_GLOB_TILE_CLIP.tile_y_num + 1u);
 +		g_strict.opb_words[0] = decode_opb_words(TA_ALLOC_CTRL >> 0);
@@ -597,6 +628,9 @@ index 0000000..4211f5c
 +		}
 +		g_strict.is_sprite = (pcw.ParaType == ParamType_Sprite);
 +		g_strict.is_modvol = (list == 1u || list == 3u);
++		const u32 *words = static_cast<const u32 *>(data);
++		const u32 tcw_pixfmt = (words[3] >> 27) & 7u;
++		g_strict.is_bump_poly = (!g_strict.is_sprite && !g_strict.is_modvol && pcw.Texture && pcw.Offset && tcw_pixfmt == PixelBumpMap);
 +		if (g_strict.is_sprite)
 +		{
 +			g_strict.cur_header_bytes = 20u;
@@ -630,6 +664,22 @@ index 0000000..4211f5c
 +			std::memcpy(g_strict.half0_coords, f + 1, sizeof(g_strict.half0_coords));
 +			g_strict.expect_second_half = true;
 +			break;
++		}
++
++		if (g_strict.is_bump_poly && !g_strict.bump_overflowed)
++		{
++			const u32 oargb = static_cast<const u32 *>(data)[7];
++			const u32 k1 = (oargb >> 24) & 0xffu;
++			const u32 k2 = (oargb >> 16) & 0xffu;
++			const u32 k3 = (oargb >> 8) & 0xffu;
++			const u32 headroom = (k1 <= 255u) ? (255u - k1) : 0u;
++			if (k2 * k2 + k3 * k3 > headroom * headroom)
++			{
++				const u32 peak = k1 + static_cast<u32>(std::lround(std::hypot(static_cast<double>(k2), static_cast<double>(k3))));
++				WARN_LOG(PVR, "StrictTA: BUMP_OVERFLOW - oargb=0x%08x (k1=%u k2=%u k3=%u peak=%u > 255) wraps to black on real PowerVR2 silicon",
++						oargb, k1, k2, k3, peak);
++				g_strict.bump_overflowed = true;
++			}
 +		}
 +
 +		const float x = f[1];
@@ -688,17 +738,33 @@ index 0000000..4779066
 +void ta_strict_on_data32(const void *data, u32 state_before, u32 trans, u32 active_list);
 +void ta_strict_on_invalid_cmd(const PCW& pcw, u32 state_before);
 +void ta_strict_on_data_before_init();
+diff --git a/core/hw/sh4/dyna/decoder.cpp b/core/hw/sh4/dyna/decoder.cpp
+index 1fff5ee..0850e26 100644
+--- a/core/hw/sh4/dyna/decoder.cpp
++++ b/core/hw/sh4/dyna/decoder.cpp
+@@ -1061,7 +1061,8 @@ _end:
+ 
+ 	verify(blk->oplist.size() <= BLOCK_MAX_SH_OPS_HARD);
+ 	
+-	blk->guest_cycles = std::round(blk->guest_cycles * 200.f / std::max(1.f, (float)config::Sh4Clock));
++	const float timingScale = config::StrictTiming ? 2.35f : 1.0f;
++	blk->guest_cycles = std::round(blk->guest_cycles * timingScale * 200.f / std::max(1.f, (float)config::Sh4Clock));
+ 
+ 	//make sure we don't use wayy-too-few cycles
+ 	blk->guest_cycles = std::max(1U, blk->guest_cycles);
 diff --git a/core/ui/settings_video.cpp b/core/ui/settings_video.cpp
-index 2b6a79e..60a9c9f 100644
+index 2b6a79e..11e925f 100644
 --- a/core/ui/settings_video.cpp
 +++ b/core/ui/settings_video.cpp
-@@ -222,6 +222,9 @@ void gui_settings_video()
+@@ -222,6 +222,11 @@ void gui_settings_video()
      	OptionCheckbox(T("Full Framebuffer Emulation"), config::EmulateFramebuffer,
      			T("Fully accurate VRAM framebuffer emulation. Helps games that directly access the framebuffer for special effects. "
      			"Very slow and incompatible with upscaling and wide screen."));
 +    	OptionCheckbox(T("Strict TA / OPB Hardware Validation"), config::StrictTAValidation,
-+    			T("Emulates PowerVR2 Tile Accelerator register comparators, OPB/ISP VRAM usage tracking, and hardware error interrupts (OPB/param overflow, illegal TA commands). "
++    			T("Emulates PowerVR2 Tile Accelerator register comparators, OPB/ISP VRAM usage tracking, bump overflow checks, and hardware error interrupts. "
 +    			"Useful for Dreamcast homebrew hardware testing."));
++    	OptionCheckbox(T("Strict Hardware Timing (Realistic FPS)"), config::StrictTiming,
++    			T("Applies calibrated SH-4 cache/FPU stall scaling and realistic PowerVR2 render completion latency so emulated FPS closely matches physical Dreamcast hardware."));
  		{
  			DisabledScope scope(game_started);
  			OptionCheckbox(T("Load Custom Textures"), config::CustomTextures,

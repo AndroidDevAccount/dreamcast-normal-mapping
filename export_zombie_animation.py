@@ -37,7 +37,9 @@ def dir_runtime(v):return Vector((v.x,v.z,-v.y))
 tree=kdtree.KDTree(len(points))
 for i,p in enumerate(points):tree.insert(to_runtime(p),i)
 tree.balance()
-raw=(ROOT/'build/zombie/lod0.s9m').read_bytes();nv,nf=struct.unpack_from('<II',raw,4)
+doom3_zombie = ROOT/'build/doom3-assets/zombie/mesh.bin'
+raw = doom3_zombie.read_bytes() if doom3_zombie.exists() else (ROOT/'build/zombie/lod0.s9m').read_bytes()
+nv,nf=struct.unpack_from('<II',raw,4)
 old=[struct.unpack_from('<8f',raw,16+i*32) for i in range(nv)]
 faces=[struct.unpack_from('<4H6f',raw,16+nv*32+i*32)[:3] for i in range(nf)]
 data=bpy.data.meshes.new('Encounter zombie');data.from_pydata([v[:3] for v in old],[],faces);data.update()
@@ -48,7 +50,8 @@ for poly in data.polygons:
     for li in poly.loop_indices:
         vertex=data.loops[li].vertex_index;uv.data[li].uv=(old[vertex][6],1-old[vertex][7])
 bpy.ops.object.select_all(action='DESELECT');obj.select_set(True);bpy.context.view_layer.objects.active=obj
-mod=obj.modifiers.new('Encounter LOD','DECIMATE');mod.ratio=.5;mod.use_collapse_triangulate=True;bpy.ops.object.modifier_apply(modifier=mod.name)
+if not doom3_zombie.exists():
+    mod=obj.modifiers.new('Encounter LOD','DECIMATE');mod.ratio=.5;mod.use_collapse_triangulate=True;bpy.ops.object.modifier_apply(modifier=mod.name)
 data=obj.data;data.calc_loop_triangles();data.calc_tangents(uvmap='UVMap')
 vertices=[];triangles=[];tangents=[];vertex_weights=[];neighbors=[];lut={}
 for tri in data.loop_triangles:

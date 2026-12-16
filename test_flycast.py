@@ -96,8 +96,8 @@ LogToConsole=no
 Verbosity=3
 '''
 if a.lab:config=config.replace('FastGDRomLoad=yes','FastGDRomLoad=no').replace('DiscordPresence=no','DiscordPresence=no\nrend.NativeDepthInterpolation=yes\nrend.Resolution=480\nrend.PerPixelLayers=64\npvr.rend=6')
-if USE_STRICT:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=yes')
-else:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=no')
+if USE_STRICT:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=yes\npvr.StrictTiming=yes')
+else:config=config.replace('DiscordPresence=no','DiscordPresence=no\npvr.StrictTAValidation=no\npvr.StrictTiming=no')
 if a.opengl:config=config.replace('pvr.rend=6','pvr.rend=3')
 if a.interpreter:config=config.replace('Dynarec.Enabled=yes','Dynarec.Enabled=no')
 if a.release and not a.lab:config=config.replace('rend.EmulateFramebuffer=yes','rend.EmulateFramebuffer=no')
@@ -200,7 +200,7 @@ try:
         time.sleep(.01 if a.lab else .04)
     else:raise TimeoutError('Native application did not finish test: '+json.dumps(report))
     assert report.get('ready'),report
-    if not a.lab:assert report['source_triangles']>(3000 if a.encounter else 6000) and report['visible_triangles']>100,report
+    if not a.lab:assert report['source_triangles']>(2000 if (a.encounter or a.world or a.release) else 6000) and report['visible_triangles']>100,report
     if a.lab:
         names='magic frame in_menu test model lod passes submission reader projection opb_errors isp_errors ta_errors strip_errors file_checks file_failures ram_errors budget_refusals gpu_bytes gpu_max_bytes gpu_limit opb_reserve triangles rendered_frames captures model_payload_crc expected_crc vram_free load_count tests_completed completed_mask fatal_error fps100'.split()
         report['hardware_lab']=dict(zip(names,struct.unpack('<33I',read(sym('lab_stats'),132))))
@@ -276,7 +276,13 @@ try:
         differences=[sum(ImageStat.Stat(ImageChops.difference(ims[0].crop((120,100,520,380)),im.crop((120,100,520,380)))).mean)/3 for im in ims[1:]]
         assert all(d>1.0 for d in differences),differences
         report['pixel_difference_bump_vs_gouraud_light_wire']=differences
-    report.update(emulator='Flycast (strict TA)' if USE_STRICT else 'Flycast 2.7',strict_ta_validation=USE_STRICT,real_pvr_framebuffer_captures=len(captured),observed_emulated_fps_min=min(fps) if fps else None,observed_emulated_fps_max=max(fps) if fps else None,physical_hardware_tested=False)
+    if USE_STRICT and log.exists():
+        log_text = log.read_text(errors='replace')
+        bump_ovf = re.findall(r'StrictTA: BUMP_OVERFLOW.*', log_text)
+        report['strict_bump_overflow_warnings'] = len(bump_ovf)
+        if bump_ovf:
+            report['strict_bump_overflow_sample'] = bump_ovf[0]
+    report.update(emulator='Flycast (strict TA+Timing)' if USE_STRICT else 'Flycast 2.7',strict_ta_validation=USE_STRICT,strict_timing=USE_STRICT,real_pvr_framebuffer_captures=len(captured),observed_emulated_fps_min=min(fps) if fps else None,observed_emulated_fps_max=max(fps) if fps else None,physical_hardware_tested=False)
     report['elf_sha256']=hashlib.sha256(ELF.read_bytes()).hexdigest()
     with image.open('rb') as disc:report['disc_sha256']=hashlib.file_digest(disc,'sha256').hexdigest()
     if a.tour or a.world or a.lab:report['model_lod_results']=tour

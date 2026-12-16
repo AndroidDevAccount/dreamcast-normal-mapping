@@ -7,6 +7,7 @@ static GameState game_state;volatile EncounterStats encounter_stats;
 static uint8_t *animation_data;static const int16_t *animation_poses;static int animation_walk_frames,animation_attack_frames;
 static float animation_walk_duration,animation_attack_duration;
 static int active_pose0,active_pose1;static float active_pose_mix,active_fall,fall_s,fall_c;
+static float pose_pos_u,pose_pos_t,pose_nrm_u,pose_nrm_t;
 static V impact_position;static float impact_time;
 static float hit_confirm_time;static V *hit_vertices;static uint32_t hit_capacity;
 typedef struct{V p,velocity;float life,size;} BloodParticle;
@@ -37,10 +38,9 @@ static MV animated_vertex(uint32_t index){
     MV v=mesh.v[index];if(!animation_poses)return v;
     const int16_t *a=animation_poses+((size_t)active_pose0*mesh.nv+index)*9;
     const int16_t *b=animation_poses+((size_t)active_pose1*mesh.nv+index)*9;
-    float t=active_pose_mix,one=1-t;V tangent;
-    v.p=vec((a[0]*one+b[0]*t)/4096,(a[1]*one+b[1]*t)/4096,(a[2]*one+b[2]*t)/4096);
-    v.n=norm(vec((a[3]*one+b[3]*t)/32767,(a[4]*one+b[4]*t)/32767,(a[5]*one+b[5]*t)/32767));
-    tangent=norm(vec((a[6]*one+b[6]*t)/32767,(a[7]*one+b[7]*t)/32767,(a[8]*one+b[8]*t)/32767));
+    v.p=vec(a[0]*pose_pos_u+b[0]*pose_pos_t,a[1]*pose_pos_u+b[1]*pose_pos_t,a[2]*pose_pos_u+b[2]*pose_pos_t);
+    v.n=vec(a[3]*pose_nrm_u+b[3]*pose_nrm_t,a[4]*pose_nrm_u+b[4]*pose_nrm_t,a[5]*pose_nrm_u+b[5]*pose_nrm_t);
+    V tangent=vec(a[6]*pose_nrm_u+b[6]*pose_nrm_t,a[7]*pose_nrm_u+b[7]*pose_nrm_t,a[8]*pose_nrm_u+b[8]*pose_nrm_t);
     if(active_fall>0){float s=fall_s,c=fall_c;v.p=vec(v.p.x,v.p.y*c-v.p.z*s,v.p.y*s+v.p.z*c);v.n=vec(v.n.x,v.n.y*c-v.n.z*s,v.n.y*s+v.n.z*c);tangent=vec(tangent.x,tangent.y*c-tangent.z*s,tangent.y*s+tangent.z*c);}
     mesh_tangent[index].t=tangent;
     if(index==mesh.nv/3)encounter_stats.pose_probe=v.p.y;
@@ -50,12 +50,14 @@ static void set_enemy_pose(Enemy *e){
     float frame;
     if(e->attack>0){frame=clamp(1-e->attack/animation_attack_duration,0,.999f)*(animation_attack_frames-1);int i=(int)frame;active_pose0=animation_walk_frames+i;active_pose1=animation_walk_frames+(i+1<animation_attack_frames?i+1:i);active_pose_mix=frame-i;}
     else{frame=e->time/animation_walk_duration*animation_walk_frames;while(frame>=animation_walk_frames)frame-=animation_walk_frames;int i=(int)frame;active_pose0=i;active_pose1=(i+1)%animation_walk_frames;active_pose_mix=frame-i;}
+    pose_pos_t=active_pose_mix*(1.0f/4096.0f);pose_pos_u=(1.0f-active_pose_mix)*(1.0f/4096.0f);
+    pose_nrm_t=active_pose_mix*(1.0f/32767.0f);pose_nrm_u=(1.0f-active_pose_mix)*(1.0f/32767.0f);
     active_fall=clamp(e->dead/1.2f,0,1)*(PI*.5f);fall_s=sinf(active_fall);fall_c=cosf(active_fall);animation_active=animation_poses!=NULL;
 }
 static V animated_position(uint32_t index){
     if(!animation_poses)return mesh.v[index].p;
     const int16_t *a=animation_poses+((size_t)active_pose0*mesh.nv+index)*9,*b=animation_poses+((size_t)active_pose1*mesh.nv+index)*9;
-    float t=active_pose_mix,u=1-t;V p=vec((a[0]*u+b[0]*t)/4096,(a[1]*u+b[1]*t)/4096,(a[2]*u+b[2]*t)/4096);
+    V p=vec(a[0]*pose_pos_u+b[0]*pose_pos_t,a[1]*pose_pos_u+b[1]*pose_pos_t,a[2]*pose_pos_u+b[2]*pose_pos_t);
     if(active_fall>0)p=vec(p.x,p.y*fall_c-p.z*fall_s,p.y*fall_s+p.z*fall_c);return p;
 }
 static void encounter_update(void){
@@ -65,7 +67,7 @@ static void encounter_update(void){
     if(game_state.reload>0){game_state.reload-=dt;if(game_state.reload<=0){game_state.ammo=12;game_state.reloads++;}}
     for(int i=0;i<4;i++)fixtures[i].broken_time=fmaxf(0,fixtures[i].broken_time-dt);
     if(room_id==1){world_update();return;}
-    if(room_id==2)world_update();
+    if(room_id==5)world_update();
     int alive=0;
     for(int i=0;i<2;i++){Enemy *e=&game_state.enemy[i];e->hurt=fmaxf(0,e->hurt-dt);if(e->hp<=0){e->dead+=dt;continue;}alive++;
         if(encounter_freeze)continue;
@@ -73,11 +75,11 @@ static void encounter_update(void){
         if(e->attack>0){float previous=e->attack;e->attack-=dt;if(previous>animation_attack_duration*.55f&&e->attack<=animation_attack_duration*.55f&&dist<1.4f&&game_state.hp>0){game_state.hp=(int)fmaxf(0,game_state.hp-12);game_state.hurt=.25f;encounter_stats.attack_events++;}continue;}
         if(game_state.hp<=0)continue;
         if(dist<1.05f&&e->cooldown<=0){e->attack=animation_attack_duration;e->cooldown=1.8f;continue;}
-        if(!room_id&&(e->p.z<10.7f)!=(camera.z<10.7f))target=vec(0,0,e->p.z<10.7f?11.5f:9.8f);
+        if(room_is_industrial(room_id)&&(e->p.z<10.7f)!=(camera.z<10.7f))target=vec(0,0,e->p.z<10.7f?11.5f:9.8f);
         d=sub(target,e->p);d.y=0;float len=sqrtf(dot(d,d));if(len>.85f){V step=mul(d,dt*.58f/len);V next=add(e->p,step);
             for(int j=0;j<2;j++)if(j!=i&&game_state.enemy[j].hp>0){V away=sub(next,game_state.enemy[j].p);float dd=dot(away,away);if(dd<.65f*.65f&&dd>.0001f)next=add(next,mul(norm(away),dt*.35f));}
-            next.x=clamp(next.x,-3.4f,3.4f);next.z=clamp(next.z,-4.2f,22.2f);
-            if(room_id||next.z<10.3f||next.z>11.1f||fabsf(next.x)<1.25f){encounter_stats.walk_distance+=sqrtf(dot(sub(next,e->p),sub(next,e->p)));e->p=next;}
+            next.x=clamp(next.x,-3.4f,3.4f);next.z=clamp(next.z,-4.2f,room_length-6.0f);
+            if(!room_is_industrial(room_id)||next.z<10.3f||next.z>11.1f||fabsf(next.x)<1.25f){encounter_stats.walk_distance+=sqrtf(dot(sub(next,e->p),sub(next,e->p)));e->p=next;}
             e->heading=fast_angle(d.x,d.z);e->time+=dt;
         }
     }
@@ -91,7 +93,7 @@ static float ray_world(V origin,V d){
     float hit=1000,t;
     if(fabsf(d.x)>.0001f){t=((d.x>0?4:-4)-origin.x)/d.x;if(t>0)hit=fminf(hit,t);}
     if(fabsf(d.y)>.0001f){t=((d.y>0?room_height:0)-origin.y)/d.y;if(t>0)hit=fminf(hit,t);}
-    if(fabsf(d.z)>.0001f){t=((d.z>0?room_length-5:-5)-origin.z)/d.z;if(t>0)hit=fminf(hit,t);if(!room_id){t=(10.7f-origin.z)/d.z;if(t>0){V p=add(origin,mul(d,t));if(fabsf(p.x)>1.6f||p.y>3.4f)hit=fminf(hit,t);}}}
+    if(fabsf(d.z)>.0001f){t=((d.z>0?room_length-5:-5)-origin.z)/d.z;if(t>0)hit=fminf(hit,t);if(room_is_industrial(room_id)){t=(10.7f-origin.z)/d.z;if(t>0){V p=add(origin,mul(d,t));if(fabsf(p.x)>1.6f||p.y>3.4f)hit=fminf(hit,t);}}}
     return hit;
 }
 static float ray_triangle(V origin,V direction,V a,V b,V c){
@@ -134,7 +136,7 @@ static void encounter_fire(void){
 }
 static void encounter_reload(void){if(game_state.hp>0&&game_state.ammo<12&&game_state.reload<=0)game_state.reload=1.05f;}
 static void encounter_draw(void){
-    if(room_id)world_characters();if(room_id==1)return;
+    if(!room_is_industrial(room_id))world_characters();if(room_id==1)return;
     shading_environment=0;
     for(int i=0;i<2;i++){Enemy *e=&game_state.enemy[i];if(e->dead>3)continue;set_enemy_pose(e);render_model_instance(add(e->p,vec(0,e->dead>0?.1f:0,0)),e->heading,.62f);}
     animation_active=0;

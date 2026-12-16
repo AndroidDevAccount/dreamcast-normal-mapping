@@ -3,6 +3,7 @@
  */
 #include <kos.h>
 #include <math.h>
+#include <dc/asic.h>
 #include <dc/fmath.h>
 #include <dc/matrix.h>
 #include <stdint.h>
@@ -11,6 +12,17 @@
 #include <string.h>
 #include <malloc.h>
 KOS_INIT_FLAGS(INIT_DEFAULT);
+/* PowerVR2 silicon latches OPB_OUTOFMEM when KOS writes TA_OL_LIMIT before
+ * TA_LIST_INIT on Buffer 1 -> Buffer 0 switches. Clear only that transient latch. */
+extern void __real_pvr_sync_reg_buffer(void);
+void __wrap_pvr_sync_reg_buffer(void){
+    int irq=irq_disable();
+    uint32_t opb_bit=1u<<(ASIC_EVT_PVR_OPB_OUTOFMEM&0xff);
+    uint32_t was_set=(*(volatile uint32_t*)ASIC_ACK_C)&opb_bit;
+    __real_pvr_sync_reg_buffer();
+    if(!was_set){*(volatile uint32_t*)ASIC_ACK_C=opb_bit;(void)(*(volatile uint32_t*)ASIC_ACK_C);}
+    irq_restore(irq);
+}
 #define PI 3.14159265359f
 #define MAX_TRI 23000
 #define MAX_MODELS 16
@@ -37,8 +49,8 @@ volatile Telemetry telemetry;
 #if defined(S9_TOURTEST) || defined(S9_WORLDTEST) || defined(S9_LABTEST)
 volatile Telemetry capture_telemetry;
 #endif
-static Tex tex[32];static int material_reflection[32]={1,0,1,1,0,0,1,0,0,0,0,0};static pvr_ptr_t fontmem,glowmem;
-static pvr_poly_hdr_t flat,font_hdr,ui_hdr,glow_hdr;
+static Tex tex[32];static int material_reflection[32]={1,0,1,1,0,0,1,0,0,0,0,0};static pvr_ptr_t fontmem,glowmem,torchmem;
+static pvr_poly_hdr_t flat,font_hdr,ui_hdr,glow_hdr,torch_hdr;
 static Mesh mesh;static Catalog catalog[MAX_MODELS];static int model_count,model_id,lod;
 static MV *mesh_world;static CV *mesh_cv;static uint8_t *mesh_lit;
 static pvr_vertex_t *mesh_pv;static Tangent *mesh_tangent;
@@ -52,9 +64,11 @@ static StaticQuad static_quads[1600];static int static_quad_count,capture_enviro
 static matrix_t screen_matrix __attribute__((aligned(32)));
 static int shading_environment;
 static float reflection_scale=1;
+#ifdef pvr_prim
 static pvr_vertex_t submit_chunk[255] __attribute__((aligned(32)));
+#endif
 static DT *draws;static int ndraw,tri_count,env_tris;
-static int bump_on=1,extra_on=1,wire_on,walk_mode,flashlight=1;
+static int bump_on=1,extra_on=0,wire_on,walk_mode,flashlight=1,invert_look=1;
 static int encounter_on=1,gallery_model=2;
 static int room_id,model_material=1,model_viewmodel,weapon_kind;
 static int pause_mode,menu_choice;
@@ -65,6 +79,7 @@ static void world_move(V step);
 typedef struct {V p;int on;float broken_time;} Fixture;
 static Fixture fixtures[4]={{{-1.6f,4.42f,1},1,0},{{1.6f,4.42f,7},1,0},{{-1.6f,4.42f,13},1,0},{{1.6f,4.42f,19},1,0}};
 static float selected_power=1,selected_falloff=.14f;static V selected_color={.86f,.90f,.96f};
+static int selected_is_torch;
 static V flashlight_position;static float gun_flash;
 static void encounter_start(int reset),encounter_update(void),encounter_draw(void),encounter_weapon(void),encounter_hud(void),encounter_lamps(void),encounter_fire(void),encounter_reload(void),encounter_reset(void);
 static MV animated_vertex(uint32_t index);static V animated_position(uint32_t index);static int animation_active;
@@ -91,7 +106,7 @@ static V mul(V a,float s){return vec(a.x*s,a.y*s,a.z*s);}
 static float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 static V cross(V a,V b){return vec(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);}
 static float clamp(float a,float lo,float hi){return a<lo?lo:a>hi?hi:a;}
-static V norm(V a){float d=fmaxf(dot(a,a),0.000001f),r=frsqrt(d);r=r*(1.5f-.5f*d*r*r);return mul(a,r);}
+static V norm(V a){float d=fmaxf(dot(a,a),0.000001f);return mul(a,frsqrt(d));}
 static float fast_angle(float y,float x){float ay=fabsf(y)+1e-8f,r,a;if(x>=0){r=(x-ay)/(x+ay);a=PI*.25f;}else{r=(x+ay)/(ay-x);a=PI*.75f;}a+=(.1963f*r*r-.9817f)*r;return y<0?-a:a;}
 static V rotate(V p,float s,float c){return vec(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);}
 #include "pose_rig.h"
@@ -208,26 +223,44 @@ static void update_camera(void){
     if(walk_mode&&flashlight)light=add(camera,mul(right,0.3f));
     flashlight_position=add(camera,mul(right,.25f));
 }
+static int room_is_industrial(int id){return id==0||id==2||id==4;}
 static void select_surface_light(V p){
-    if(!encounter_on)return;
-    float best=0;selected_power=0;selected_falloff=.14f;selected_color=vec(.85f,.9f,1);light=flashlight_position;
+    if(!encounter_on){selected_is_torch=0;return;}
+    float best=0;selected_power=0;selected_falloff=.14f;selected_is_torch=0;
+    selected_color=vec(.85f,.9f,1);light=flashlight_position;
+    V lamp_col=room_id==2||room_id==3?vec(1.0f,.52f,.34f):room_id==4?vec(.58f,.84f,.96f):room_id==5?vec(1.0f,.78f,.48f):room_id==1?vec(.88f,.93f,1.0f):vec(1.0f,.85f,.66f);
+    float lamp_power=room_id==4?1.15f:room_id==2||room_id==3?1.45f:1.65f;
     for(int i=0;i<4;i++)if(fixtures[i].on){
-        V lp=fixtures[i].p;if(room_id==0&&(p.z<10.7f)!=(lp.z<10.7f)){float t=(10.7f-p.z)/(lp.z-p.z);V portal=add(p,mul(sub(lp,p),t));if(fabsf(portal.x)>1.6f||portal.y>3.4f)continue;}
-        float score=1.8f/(1+dot(sub(lp,p),sub(lp,p))*.14f);if(score>best){best=score;light=lp;selected_power=1.8f;selected_color=vec(1,.85f,.66f);}}
-    if(flashlight||gun_flash>0){V to=sub(p,flashlight_position);float d=dot(to,to);float cone=clamp((dot(norm(to),forward)-.80f)/.20f,0,1);float strength=gun_flash>0?9.0f:7.5f;float score=strength*cone*cone/(1+d*.045f);
-        if(score>best){best=score;light=flashlight_position;selected_power=strength*cone*cone;selected_falloff=.045f;selected_color=gun_flash>0?vec(1,.76f,.37f):vec(.9f,.95f,1);}}
+        V lp=fixtures[i].p;if(room_is_industrial(room_id)&&(p.z<10.7f)!=(lp.z<10.7f)){float t=(10.7f-p.z)/(lp.z-p.z);V portal=add(p,mul(sub(lp,p),t));if(fabsf(portal.x)>1.6f||portal.y>3.4f)continue;}
+        float score=lamp_power/(1+dot(sub(lp,p),sub(lp,p))*.14f);if(score>best){best=score;light=lp;selected_power=lamp_power;selected_color=lamp_col;selected_is_torch=0;}}
+    if(flashlight||gun_flash>0){V to=sub(p,flashlight_position);float d=dot(to,to);float cone=clamp((dot(norm(to),forward)-.68f)/.32f,0,1);float strength=gun_flash>0?5.5f:4.4f;float score=strength*cone*cone/(1+d*.032f);
+        if(score>best){best=score;light=flashlight_position;selected_power=strength;selected_falloff=.032f;selected_color=gun_flash>0?vec(1,.76f,.37f):vec(.93f,.97f,1);selected_is_torch=1;}}
     reflection_scale=clamp(best*1.2f,0,1);
 }
 static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
-    V l=sub(light,p);float dist=dot(l,l);l=norm(l);float power=selected_power/(1.0f+dist*(encounter_on?selected_falloff:.022f));
-    if(!encounter_on&&walk_mode&&flashlight){float cone=clamp((dot(mul(l,-1),forward)-.65f)/.35f,0,1);power*=cone*cone;}
-    float nz=clamp(dot(n,l),0,1),strength=.83f*power;
-    int k2=(int)(255*strength*nz),k3=dot(n,l)<-.04f?0:(int)(255*strength*fsqrt(1-nz*nz));
-    uint32_t ambient=encounter_on?8:48;
+    V l=sub(light,p);float dist=dot(l,l);l=mul(l,frsqrt(fmaxf(dist,0.000001f)));
+    float power=selected_power/(1.0f+dist*(encounter_on?selected_falloff:.022f));
+    if(encounter_on&&selected_is_torch){
+        float cone=clamp((dot(mul(l,-1),forward)-.78f)/.22f,0,1);
+        power*=cone*cone;
+    }else if(!encounter_on&&walk_mode&&flashlight){
+        float cone=clamp((dot(mul(l,-1),forward)-.65f)/.35f,0,1);
+        power*=cone*cone;
+    }
+    float nl=dot(n,l),nz=clamp(nl,0,1);
+    uint32_t ambient=encounter_on?12:48;
+    /* PowerVR2 silicon computes k1 + k2*sin(S) + k3*cos(S)*cos(R-Q) in 8-bit wraparound.
+     * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches). */
+    float max_strength=(252.0f-(float)ambient)*(1.0f/255.0f);
+    float strength=fminf(.86f*power,max_strength);
+    int k2=(int)(255.0f*strength*nz);
+    int k3=nl<-.04f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz*nz)));
+    uint32_t limit=253u-ambient;
+    if((uint32_t)(k2*k2+k3*k3)>limit*limit){k2=(k2*248)>>8;k3=(k3*248)>>8;}
     *bp=(ambient<<24)|((uint32_t)clamp(k2,0,255)<<16)|((uint32_t)clamp(k3,0,255)<<8);
     *base=rgb(selected_color.x,selected_color.y,selected_color.z);*spec=0xff000000;
     if(!bump_on){float diffuse=nz*power;float emergency=fmaxf(0,dot(n,norm(sub(vec(3,3,5),p))))*pulse*0.12f;
-        *base=encounter_on?rgb(.03f+diffuse*selected_color.x,.03f+diffuse*selected_color.y,.035f+diffuse*selected_color.z):rgb(.19f+diffuse*.85f+emergency,.22f+diffuse*.87f,.26f+diffuse*.91f);}
+        *base=encounter_on?rgb(.05f+diffuse*selected_color.x,.05f+diffuse*selected_color.y,.06f+diffuse*selected_color.z):rgb(.19f+diffuse*.85f+emergency,.22f+diffuse*.87f,.26f+diffuse*.91f);}
     if(!extra_on||shading_environment)return;
     V eye=norm(sub(camera,p)),half=norm(add(eye,l));float nh=fmaxf(0,dot(n,half));float h2=nh*nh,h4=h2*h2,h8=h4*h4;
     float shine=h8*h8*power*.9f;float rim=1-fabsf(dot(n,eye));rim=rim*rim*rim*.23f*(encounter_on?reflection_scale:1);
@@ -302,10 +335,8 @@ static void build_environment(void){
         for(int h=0;h<3;h++){quad(vec(-4,h*1.6f,z),vec(0,0,2),vec(0,1.6f,0),0);quad(vec(4,h*1.6f,z+2),vec(0,0,-2),vec(0,1.6f,0),0);}
         quad(vec(-4,4.8f,z),vec(8,0,0),vec(0,0,2),0);
         box(vec(-4,0,z),vec(.18f,4.8f,.18f),0);box(vec(3.82f,0,z),vec(.18f,4.8f,.18f),0);
-        // Real geometry grates and threshold strips catch grazing light.
-        for(int i=0;i<8;i++)box(vec(-3.7f+i*.95f,.015f,z),vec(.05f,.035f,1.8f),0);
     }
-    metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(-3.2f,4.2f,z0,.10f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);
+    metal_pipe(-3.6f,4.2f,z0,.16f,z1-z0);metal_pipe(3.6f,3.8f,z0,.2f,z1-z0);
     if(!encounter_on){box(vec(-1.65f,0,2.0f),vec(3.3f,.65f,3),0);box(vec(-1.45f,.65f,2.2f),vec(2.9f,.1f,2.6f),0);}
     // Door frame separating the exhibit from the service bay.
     box(vec(-4,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(1.6f,0,10.7f),vec(2.4f,4.8f,.3f),0);box(vec(-1.6f,3.4f,10.7f),vec(3.2f,1.4f,.3f),0);
@@ -317,9 +348,10 @@ static void build_environment(void){
 #include "renderer_fast.h"
 #include "resources.h"
 static void draw_geometry(int pass){
-    int last=-1,count=0;
+    int last=-1;
+#ifdef pvr_prim
+    int count=0;
     for(int i=0;i<ndraw;i++){DT *d=&draws[i];Tex *t=&tex[d->mat];
-        /* Material 10 is the opaque sage; only 7-9 are punch-through. */
         if(material_is_cutout(d->mat)!=(pass==3))continue;
         if(pass==2&&!t->s)continue;
         telemetry.submitted_triangles++;
@@ -331,9 +363,106 @@ static void draw_geometry(int pass){
         if(count==255){pvr_prim(submit_chunk,count*sizeof(pvr_vertex_t));count=0;}
     }
     if(count)pvr_prim(submit_chunk,count*sizeof(pvr_vertex_t));
+#else
+    pvr_dr_state_t dr;pvr_dr_init(&dr);
+    for(int i=0;i<ndraw;i++){DT *d=&draws[i];Tex *t=&tex[d->mat];
+        if(material_is_cutout(d->mat)!=(pass==3))continue;
+        if(pass==2&&!t->s)continue;
+        telemetry.submitted_triangles++;
+        if(last!=d->mat){
+            const pvr_poly_hdr_t *h=pass==3?&t->base:pass==0?(bump_on?&t->bump:&t->base):pass==1?&t->color:&t->spec;
+            pvr_poly_hdr_t *dst=(pvr_poly_hdr_t*)pvr_dr_target(dr);*dst=*h;pvr_dr_commit(dst);
+            last=d->mat;
+        }
+        for(int j=0;j<3;j++){
+            pvr_vertex_t *v=(pvr_vertex_t*)pvr_dr_target(dr);*v=d->v[j];
+            if(pass==0&&bump_on){v->argb=0;v->oargb=d->bump[j];}
+            else if(pass==1){v->argb=d->v[j].argb;v->oargb=0;}
+            else if(pass==2){v->argb=d->spec[j];v->oargb=0;if(material_reflection[d->mat]){v->u=unpack_u(d->env_uv[j]);v->v=unpack_v(d->env_uv[j]);}}
+            pvr_dr_commit(v);
+        }
+    }
+#endif
+}
+static void draw_flashlight_cookie(void){
+    if(!torchmem||!encounter_on||(!flashlight&&gun_flash<=0))return;
+    const float cx=324.0f,cy=244.0f,inv_d=1.0f/248.0f;
+    int header_sent=0;
+#ifndef pvr_prim
+    pvr_dr_state_t dr;pvr_dr_init(&dr);
+#endif
+    for(int i=0;i<ndraw;i++){
+        DT *d=&draws[i];
+        if(d->mat==2||d->mat==6||material_is_cutout(d->mat))continue;
+        pvr_vertex_t *p0=&d->v[0],*p1=&d->v[1],*p2=&d->v[2];
+        if((p0->x<185&&p1->x<185&&p2->x<185)||(p0->x>465&&p1->x>465&&p2->x>465)||
+           (p0->y<105&&p1->y<105&&p2->y<105)||(p0->y>385&&p1->y>385&&p2->y>385))continue;
+        if(p0->z<0.025f&&p1->z<0.025f&&p2->z<0.025f)continue;
+        if(!header_sent){
+#ifndef pvr_prim
+            pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=torch_hdr;pvr_dr_commit(hd);
+#else
+            pvr_prim(&torch_hdr,sizeof(torch_hdr));
+#endif
+            header_sent=1;
+        }
+        for(int j=0;j<3;j++){
+            pvr_vertex_t v=d->v[j];
+            v.u=0.5f+(v.x-cx)*inv_d;
+            v.v=0.5f+(v.y-cy)*inv_d;
+            float att=clamp((v.z-0.015f)*9.5f,0.0f,1.0f);
+            float boost=gun_flash>0?1.0f:0.95f;
+            int br=(int)(att*boost*255.0f);
+            int bg=(int)(att*boost*(gun_flash>0?210.0f:255.0f));
+            int bb=(int)(att*boost*(gun_flash>0?120.0f:255.0f));
+            v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
+            v.oargb=0;
+#ifndef pvr_prim
+            pvr_vertex_t *dst=(pvr_vertex_t*)pvr_dr_target(dr);*dst=v;pvr_dr_commit(dst);
+#else
+            pvr_prim(&v,sizeof(v));
+#endif
+        }
+    }
+}
+static uint32_t spread_bits(uint32_t x){x=(x|(x<<8))&0x00ff00ff;x=(x|(x<<4))&0x0f0f0f0f;x=(x|(x<<2))&0x33333333;return (x|(x<<1))&0x55555555;}
+static void build_torch_cookie(void){
+    uint16_t *buf=memalign(32,128*128*2);if(!buf)return;
+    for(uint32_t y=0;y<128;y++){
+        float dy=((float)y-63.5f)*(1.0f/62.0f);
+        for(uint32_t x=0;x<128;x++){
+            float dx=((float)x-63.5f)*(1.0f/62.0f);
+            float r2=dx*dx+dy*dy,r=fsqrt(r2);
+            float val=0.0f;
+            if(r<0.96f){
+                float t=1.0f-r/0.96f;
+                float core=t*t*(1.15f+0.35f*t);
+                float ring=expf(-((r-0.66f)*(r-0.66f))/0.008f)*0.22f;
+                val=clamp(core+ring,0.0f,1.0f);
+            }
+            if(x==0||y==0||x==127||y==127)val=0.0f;
+            uint32_t c=(uint32_t)(val*15.0f+0.5f);
+            buf[spread_bits(y)|(spread_bits(x)<<1)]=(c<<12)|(c<<8)|(c<<4)|c;
+        }
+    }
+    torchmem=pvr_mem_malloc(128*128*2);
+    if(torchmem){
+        upload_texture(buf,torchmem,128*128*2);
+        pvr_poly_cxt_t c;
+        pvr_poly_cxt_txr(&c,PVR_LIST_TR_POLY,PVR_TXRFMT_ARGB4444|PVR_TXRFMT_TWIDDLED,128,128,torchmem,PVR_FILTER_BILINEAR);
+        c.gen.culling=PVR_CULLING_NONE;
+        c.txr.uv_clamp=PVR_UVCLAMP_UV;
+        c.txr.env=PVR_TXRENV_MODULATE;
+        c.depth.comparison=PVR_DEPTHCMP_GEQUAL;
+        c.depth.write=PVR_DEPTHWRITE_DISABLE;
+        c.blend.src=PVR_BLEND_DESTCOLOR;
+        c.blend.dst=PVR_BLEND_ONE;
+        pvr_poly_compile(&torch_hdr,&c);
+    }
+    free(buf);
 }
 static void move_camera(V step){
-    if(encounter_on&&room_id){world_move(step);return;}
+    if(encounter_on&&!room_is_industrial(room_id)){world_move(step);return;}
     V next=add(camera,step);next.x=clamp(next.x,-3.5f,3.5f);next.z=clamp(next.z,-4.5f,22.3f);
     if(!encounter_on&&next.z>1.65f&&next.z<5.35f&&fabsf(next.x)<1.95f)next=camera;
     if(next.z>10.3f&&next.z<11.3f&&fabsf(next.x)>1.3f)next=camera;if(encounter_on&&blocks_enemy(next))next=camera;camera=next;
@@ -382,7 +511,7 @@ static void process_controls(cont_state_t *s){
         if(pressed&CONT_DPAD_UP)world_interact();if(pressed&CONT_DPAD_DOWN)encounter_reload();
         if(pressed&CONT_DPAD_LEFT)world_cycle_weapon();if(pressed&CONT_DPAD_RIGHT){pause_mode=2;return;}
         float ax=s->joyx/128.0f,ay=s->joyy/128.0f;if(fabsf(ax)<.15f)ax=0;if(fabsf(ay)<.15f)ay=0;
-        if(game_state.hp>0){yaw+=ax*dt*2.05f;pitch=clamp(pitch-ay*dt*1.65f,-1.15f,1.3f);
+        if(game_state.hp>0){yaw+=ax*dt*2.05f;pitch=clamp(pitch+(invert_look?ay:-ay)*dt*1.65f,-1.25f,1.35f);
             float fwd=((s->buttons&CONT_Y)?1:0)-((s->buttons&CONT_A)?1:0),side=((s->buttons&CONT_B)?1:0)-((s->buttons&CONT_X)?1:0);
             float gain=fwd&&side?.70710678f:1;V step=vec(sinf(yaw)*fwd+cosf(yaw)*side,0,cosf(yaw)*fwd-sinf(yaw)*side);move_camera(mul(step,dt*2.7f*gain));}
         return;
@@ -404,8 +533,9 @@ static void process_controls(cont_state_t *s){
 static void __attribute__((unused)) controls(void){maple_device_t *d=maple_enum_type(0,MAPLE_FUNC_CONTROLLER);cont_state_t *s=d?maple_dev_status(d):NULL;if(s)process_controls(s);}
 static void init(void){
     vid_set_mode(DM_640x480,PM_RGB565);
-    pvr_init_params_t params={.opb_sizes={PVR_BINSIZE_16,0,PVR_BINSIZE_16,0,PVR_BINSIZE_16},.vertex_buf_size=2*1024*1024,.autosort_disabled=1};
+    pvr_init_params_t params={.opb_sizes={PVR_BINSIZE_32,0,PVR_BINSIZE_32,0,PVR_BINSIZE_16},.vertex_buf_size=1536*1024,.autosort_disabled=1,.opb_overflow_count=3};
     pvr_init(&params);pvr_set_bg_color(.012f,.019f,.026f);
+    build_torch_cookie();
     draws=malloc(MAX_TRI*sizeof(DT));if(!draws){fail("Draw cache allocation failed");exit(1);}
     tex[0].c=load_txr("/cd/wall.rgb",256*256*2);tex[0].n=load_txr("/cd/wall.sr",256*256*2);tex[0].s=load_txr("/cd/metal.env",128*128*2);tex[0].size=256;make_headers(&tex[0],128);
     tex[2].c=load_txr("/cd/gun.rgb",64*64*2);tex[2].n=load_txr("/cd/gun.sr",64*64*2);tex[2].s=tex[0].s;tex[2].size=64;make_headers(&tex[2],128);
@@ -472,7 +602,7 @@ int main(void){
         pulse=.5f+.5f*sinf(now/700000.0f);update_camera();ndraw=tri_count=0;environment();if(encounter_on){encounter_draw();encounter_weapon();}else imported_model();
         uint64_t built=timer_us_gettime64();pvr_wait_ready();uint64_t waited=timer_us_gettime64();telemetry.submitted_triangles=0;pvr_scene_begin();pvr_list_begin(PVR_LIST_OP_POLY);draw_geometry(0);pvr_list_finish();
         pvr_list_begin(PVR_LIST_PT_POLY);draw_geometry(3);pvr_list_finish();
-        pvr_list_begin(PVR_LIST_TR_POLY);if(bump_on)draw_geometry(1);if(extra_on)draw_geometry(2);
+        pvr_list_begin(PVR_LIST_TR_POLY);if(bump_on)draw_geometry(1);draw_flashlight_cookie();if(extra_on)draw_geometry(2);
         if(wire_on){pvr_prim(&flat,sizeof(flat));for(int i=0;i<ndraw;i++)if(draws[i].mat==1){line(draws[i].v[0],draws[i].v[1]);line(draws[i].v[1],draws[i].v[2]);line(draws[i].v[2],draws[i].v[0]);}}
         lamps();uint64_t submitted=timer_us_gettime64();hud();if(pause_mode)menu_draw();uint64_t uied=timer_us_gettime64();pvr_list_finish();pvr_scene_finish();telemetry.frame++;fps_frames++;
         uint64_t end=timer_us_gettime64();if(!telemetry.fps100&&end>now)telemetry.fps100=100000000/(end-now);

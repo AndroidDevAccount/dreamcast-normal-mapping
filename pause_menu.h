@@ -19,7 +19,7 @@ static void menu_input(cont_state_t *s,uint32_t pressed){
             case 5:if(!encounter_on)menu_resume();encounter_reset();world_load(0,0);pause_mode=0;break;
         }
     }else if(pause_mode==3){
-        if(pressed&CONT_A)bump_on=!bump_on;if(pressed&CONT_X)extra_on=!extra_on;if(pressed&CONT_Y&& !encounter_on){lod=(lod+1)%catalog[model_id].lods;load_model();}
+        if(pressed&CONT_A)bump_on=!bump_on;if(pressed&CONT_X)extra_on=!extra_on;if(pressed&CONT_Y)invert_look=!invert_look;
     }
 }
 static void menu_draw(void){
@@ -30,22 +30,22 @@ static void menu_draw(void){
         for(int i=0;i<6;i++){if(menu_choice==i)rect(&ui_hdr,44,98+i*40,550,31,0xff1d3e49,17,0,0,0,0);text(58,103+i*40,items[i],menu_choice==i?0xffe8fff6:0xff91a7b8);}
         text(48,391,"DPAD SELECT  A CONFIRM  B / START RESUME",0xff91a7b8);
     }else if(pause_mode==2){
-        float lengths[3]={28,corridor_length,28},total=56+corridor_length,start=64;int active=encounter_on?room_id:room_before_gallery;
-        for(int i=0;i<3;i++){float width=512*lengths[i]/total;rect(&ui_hdr,start,159,width-5,74,active==i?0xff315f62:0xff24323e,17,0,0,0,0);char label[32];snprintf(label,sizeof(label),"%d",i+1);text(start+12,175,label,0xffd7e9dd);start+=width;}
-        float base=active==0?0:active==1?28:28+corridor_length;V player=encounter_on?camera:gallery_return_camera;
-        float x=64+(base+clamp(player.z+5,0,lengths[active]))*512/total;rect(&ui_hdr,x-3,142,6,104,0xffc8f08e,18,0,0,0,0);
-        text(48,271,"1 FACILITY - 2 TRANSIT - 3 OLD DUNGEON",0xffc4d8d5);
-        text(48,306,"YOU ARE HERE: THE GREEN MARKER",0xffa8d48e);
-        text(48,339,"WALK TO THE NEXT DOOR; DPAD UP OPENS IT.",0xff9db0c1);
-        text(48,367,"AREAS LOAD AT DOORS. THE MAP DOES NOT WARP.",0xff9db0c1);
-        text(48,412,"B / START BACK",0xff91a7b8);
+        float lengths[6]={28,corridor_length,28,corridor_length,28,28},total=112+corridor_length*2,start=56;int active=encounter_on?room_id:room_before_gallery;
+        for(int i=0;i<6;i++){float width=528*lengths[i]/total;rect(&ui_hdr,start,154,width-4,72,active==i?0xff315f62:0xff24323e,17,0,0,0,0);char label[16];snprintf(label,sizeof(label),"%d",i+1);text(start+8,172,label,0xffd7e9dd);start+=width;}
+        float base=0;for(int i=0;i<active;i++)base+=lengths[i];V player=encounter_on?camera:gallery_return_camera;
+        float x=56+(base+clamp(player.z+5,0,lengths[active]))*528/total;rect(&ui_hdr,x-3,138,6,102,0xffc8f08e,18,0,0,0,0);
+        text(48,256,"1 ENTRY - 2 TRANSIT - 3 REACTOR",0xffc4d8d5);
+        text(48,282,"4 CONTAINMENT - 5 TUNNEL - 6 DUNGEON",0xffc4d8d5);
+        text(48,314,"YOU ARE HERE: THE GREEN MARKER",0xffa8d48e);
+        text(48,346,"WALK TO ANY DOOR; DPAD UP OPENS IT.",0xff9db0c1);
+        text(48,402,"B / START BACK",0xff91a7b8);
     }else if(pause_mode==3){
         text(48,118,bump_on?"A  NORMAL MAPPING: ON":"A  NORMAL MAPPING: OFF",0xffd5dfde);
-        text(48,167,extra_on?"X  REFLECTION / HIGHLIGHT PASS: ON":"X  REFLECTION / HIGHLIGHT PASS: OFF",0xffd5dfde);
-        text(48,216,"Y  CHANGE INSPECTION LOD",0xffd5dfde);
-        text(48,282,"TURNING OFF HIGHLIGHTS SAVES A PASS.",0xff9db0c1);
-        text(48,313,"GEOMETRY AND NORMAL MAPPING ARE RETAINED.",0xff9db0c1);
-        text(48,412,"B / START BACK",0xff91a7b8);
+        text(48,164,extra_on?"X  REFLECTION / HIGHLIGHT PASS: ON":"X  REFLECTION / HIGHLIGHT PASS: OFF",0xffd5dfde);
+        text(48,210,invert_look?"Y  INVERT LOOK Y-AXIS: ON":"Y  INVERT LOOK Y-AXIS: OFF",0xffd5dfde);
+        text(48,278,"NORMAL MAPPING + CIRCULAR FLASHLIGHT ON.",0xff9db0c1);
+        text(48,310,"HIGHLIGHTS OFF BY DEFAULT FOR MAX FPS.",0xff9db0c1);
+        text(48,402,"B / START BACK",0xff91a7b8);
     }else{
         const char *lines[]={"DREAMCAST: Y/A FORWARD/BACK  X/B STRAFE","ANALOG STICK LOOKS LEFT/RIGHT AND UP/DOWN","R FIRE   L FLASHLIGHT","DPAD UP USE/TALK   DOWN RELOAD","DPAD LEFT WEAPON   RIGHT MAP","START PAUSE / INSPECTION / OPTIONS","PS5: TRIANGLE/CROSS MOVE, SQUARE/CIRCLE STRAFE","LEFT STICK LOOKS; R2 FIRE; L2 FLASHLIGHT"};
         for(int i=0;i<8;i++)text(45,105+i*34,lines[i],i<6?0xffd5dfde:0xff9bd4c7);

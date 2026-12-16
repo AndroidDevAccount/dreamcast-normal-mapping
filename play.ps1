@@ -1,13 +1,23 @@
+param([switch]$Stock)
 $ErrorActionPreference='Stop'
 $sectorRoot=$PSScriptRoot
-$emulator=Join-Path $sectorRoot 'tools/flycast.exe'
+$strictEmulator=Join-Path $sectorRoot 'tools/flycast-strict/flycast.exe'
+$useStrict=(-not $Stock) -and (Test-Path -LiteralPath $strictEmulator)
+$emulator=if($useStrict){ $strictEmulator } else { Join-Path $sectorRoot 'tools/flycast.exe' }
 $discImage=Join-Path $sectorRoot 'dist/sector9-salvage.cdi'
-$configFile=Join-Path $sectorRoot 'tools/emu.cfg'
-$config=Get-Content -LiteralPath $configFile -Raw
-# Capture readback is needed only by automated screenshot tests.
-$config=[regex]::Replace($config,'(?m)^rend\.EmulateFramebuffer\s*=.*$','rend.EmulateFramebuffer=no')
-if ($config -match '(?m)^FastGDRomLoad\s*=') { $config=[regex]::Replace($config,'(?m)^FastGDRomLoad\s*=.*$','FastGDRomLoad=yes') }
-else { $config=$config.Replace('[config]',"[config]`nFastGDRomLoad=yes") }
+$configFile=Join-Path (Split-Path -Parent $emulator) 'emu.cfg'
+$strictVal=if($useStrict){ 'yes' } else { 'no' }
+if (Test-Path -LiteralPath $configFile) {
+    $config=Get-Content -LiteralPath $configFile -Raw
+    $config=[regex]::Replace($config,'(?m)^rend\.EmulateFramebuffer\s*=.*$','rend.EmulateFramebuffer=no')
+    foreach ($kv in @(@('FastGDRomLoad','yes'),@('pvr.StrictTAValidation',$strictVal),@('pvr.StrictTiming',$strictVal))) {
+        $k=[regex]::Escape($kv[0]); $v=$kv[1]
+        if ($config -match "(?m)^$k\s*=") { $config=[regex]::Replace($config,"(?m)^$k\s*=.*$","$($kv[0])=$v") }
+        else { $config=$config.Replace('[config]',"[config]`n$($kv[0])=$v") }
+    }
+} else {
+    $config="[config]`nUseReios=yes`nDreamcast.Region=1`nDreamcast.Language=1`nDynarec.Enabled=yes`nFastGDRomLoad=yes`nDreamcast.RamMod32MB=no`nrend.EmulateFramebuffer=no`npvr.StrictTAValidation=$strictVal`npvr.StrictTiming=$strictVal`nrend.NativeDepthInterpolation=yes`nrend.Resolution=480`nrend.PerPixelLayers=64`npvr.rend=6`nDiscordPresence=no`n"
+}
 [IO.File]::WriteAllText($configFile,$config,(New-Object Text.UTF8Encoding($false)))
 $playState=Join-Path $sectorRoot 'play-state'
 New-Item -ItemType Directory -Path $playState -Force | Out-Null

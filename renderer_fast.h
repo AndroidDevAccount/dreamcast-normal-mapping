@@ -40,7 +40,7 @@ static void render_static_quad(const StaticQuad *q){
     }
 }
 static void environment(void){
-    if(encounter_on&&room_id){world_environment();return;}
+    if(encounter_on&&!room_is_industrial(room_id)){world_environment();return;}
     if(!static_environment_ready||static_environment_mode!=encounter_on){static_quad_count=0;capture_environment=1;build_environment();capture_environment=0;static_environment_ready=1;static_environment_mode=encounter_on;}
     shading_environment=1;tri_count+=static_quad_count*2;
     for(int i=0;i<static_quad_count;i++)render_static_quad(&static_quads[i]);

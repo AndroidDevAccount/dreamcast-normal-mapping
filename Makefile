@@ -13,16 +13,17 @@ build/main-encounter-test.o: main.c $(HEADERS)
 	$(KOS_CC) $(KOS_CFLAGS) -DS9_ENCOUNTERTEST=1 -c $< -o $@
 build/main-world-test.o: main.c $(HEADERS)
 	$(KOS_CC) $(KOS_CFLAGS) -DS9_WORLDTEST=1 -c $< -o $@
+S9_WRAP = -Wl,--wrap=pvr_sync_reg_buffer
 $(TARGET): build/main.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(S9_WRAP) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/sector9-test.elf: build/main-test.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(S9_WRAP) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/sector9-tour.elf: build/main-tour.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(S9_WRAP) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/sector9-encounter-test.elf: build/main-encounter-test.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(S9_WRAP) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 build/sector9-world-test.elf: build/main-world-test.o
-	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
+	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(S9_WRAP) -o $@ $(KOS_START) $^ $(OBJEXTRA) $(KOS_LIBS)
 .PHONY: all
 LAB_LDFLAGS = -Wl,--wrap=pvr_sync_reg_buffer
 build/hardware-lab.o: hardware_lab.c main.c $(HEADERS)

@@ -47,20 +47,7 @@ static const char *lab_names[]={
 static const uint16_t lab_events[]={ASIC_EVT_PVR_OPB_OUTOFMEM,ASIC_EVT_PVR_ISP_OUTOFMEM,ASIC_EVT_PVR_TA_INPUT_ERR,ASIC_EVT_PVR_TA_INPUT_OVERFLOW,ASIC_EVT_PVR_STRIP_HALT,ASIC_EVT_PVR_PARAM_OUTOFMEM};
 static const char *const lab_event_names[]={"OPB OUT OF MEMORY","ISP OUT OF MEMORY","TA INPUT ERROR","TA INPUT OVERFLOW","STRIP HALT","PARAM OUT OF MEMORY"};
 static asic_evt_handler_entry_t lab_old_handlers[6];
-/* KOS's pvr_sync_reg_buffer() writes PVR_TA_OPB_END before PVR_TA_INIT_GO.
- * When flipping from buffer 1 (0x6xxxxx) back to buffer 0 (0x2xxxxx), real
- * PowerVR2 silicon briefly compares old TA_NEXT_OPB >= new TA_OL_LIMIT and
- * latches SB_ISTERR bit 3 (OPB_OUTOFMEM) before TA_INIT_GO reloads TA_NEXT_OPB.
- * Clear only a latch introduced during that register swap; keep genuine faults. */
-extern void __real_pvr_sync_reg_buffer(void);
-void __wrap_pvr_sync_reg_buffer(void){
-    int irq=irq_disable();
-    uint32_t opb_bit=1u<<(ASIC_EVT_PVR_OPB_OUTOFMEM&0xff);
-    uint32_t was_set=(*(volatile uint32_t*)ASIC_ACK_C)&opb_bit;
-    __real_pvr_sync_reg_buffer();
-    if(!was_set){*(volatile uint32_t*)ASIC_ACK_C=opb_bit;(void)(*(volatile uint32_t*)ASIC_ACK_C);}
-    irq_restore(irq);
-}
+/* __wrap_pvr_sync_reg_buffer is provided by main.c above. */
 typedef struct {char path[104];uint32_t bytes,whole,payload;} FileCheck;
 static FileCheck lab_files[512];static int lab_file_count;
 static uint32_t fnv(const void *data,size_t bytes){const uint8_t *p=data;uint32_t h=2166136261u;while(bytes--)h=(h^*p++)*16777619u;return h;}

@@ -1,0 +1,105 @@
+name: Build Sector 9 Dreamcast Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'mobile/sector9-mobile.cdi.gz'
+      - 'patches/flycast-strict-ta-validation.patch'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build 1-Click Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      FLYCAST_BASE_COMMIT: 3ca60892cc2d852cec41a49f9398ec0cf22ed15b
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install ccache libcurl4-openssl-dev
+
+      - name: Checkout Sector 9 repo
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-sector9-android-${{ hashFiles('patches/flycast-strict-ta-validation.patch') }}
+          restore-keys: ccache-sector9-android-
+
+      - name: Clone Flycast at pinned base commit and apply Strict-TA + Auto-Boot patch
+        run: |
+          git clone https://github.com/flyinghead/flycast.git flycast-android
+          cd flycast-android
+          git checkout "$FLYCAST_BASE_COMMIT"
+          git submodule update --init --recursive --depth 1
+          git apply --whitespace=nowarn "${{ github.workspace }}/patches/flycast-strict-ta-validation.patch"
+
+      - name: Configure standalone Sector 9 DC Android app (arm64-v8a) and bundle mobile CDI
+        run: |
+          cd flycast-android/shell/android-studio/flycast
+          mkdir -p src/main/assets
+          gunzip -c "${{ github.workspace }}/mobile/sector9-mobile.cdi.gz" > src/main/assets/sector9-salvage.cdi
+          ls -lh src/main/assets/sector9-salvage.cdi
+          sed -i 's/applicationId = "com.flycast.emulator"/applicationId = "com.sector9.dreamcast"/' build.gradle.kts
+          sed -i 's/signingConfigs.getByName("release")/signingConfigs.getByName("debug")/' build.gradle.kts
+          sed -i 's/versionCode = 8/versionCode = ${{ github.run_number }}/' build.gradle.kts
+          python3 -c '
+          from pathlib import Path
+          p = Path("build.gradle.kts")
+          t = p.read_text()
+          t = t.replace("targetSdk = 36", "targetSdk = 36\n        ndk { abiFilters += listOf(\"arm64-v8a\") }")
+          p.write_text(t)
+          '
+          sed -i 's/>Flycast</>Sector 9 DC</' src/main/res/values/donottranslate.xml
+
+      - name: Build Android APK
+        working-directory: flycast-android/shell/android-studio
+        run: ./gradlew assembleRelease --parallel
+
+      - name: Rename APK
+        run: |
+          cp flycast-android/shell/android-studio/flycast/build/outputs/apk/release/flycast-release.apk Sector9-Dreamcast-arm64.apk
+          ls -lh Sector9-Dreamcast-arm64.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sector9-Dreamcast-arm64.apk
+          path: Sector9-Dreamcast-arm64.apk
+
+      - name: Publish 1-click APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mobile-latest
+          name: Sector 9 Dreamcast (1-Click Android APK)
+          body: |
+            Standalone Android Dreamcast emulator (Flycast Strict-TA + Strict-Timing, arm64-v8a) with **Sector 9: Salvage** (Circular Hub-and-Spoke Dreamcast `.cdi`) bundled inside.
+
+            **1-Click Install & Play:**
+            1. Tap `Sector9-Dreamcast-arm64.apk` below to download and install.
+            2. Open **Sector 9 DC** — it boots straight into the Circular Hub Rotunda with Dreamcast touch controls (no file browsing or setup required).
+
+            **Touch Controls:**
+            - Left Stick: Look around 360°
+            - `Y / A / X / B` (Right side): Move & Strafe
+            - `R`: Fire | `L`: Flashlight | `D-Pad Up`: Talk / Use | `D-Pad Left`: Switch Weapon | `Start`: Pause / Hub Map
+          make_latest: true
+          files: |
+            Sector9-Dreamcast-arm64.apk

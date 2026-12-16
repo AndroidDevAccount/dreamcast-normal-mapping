@@ -16,7 +16,7 @@ static float game_clock(void){return game_state.clock;}
 static int encounter_freeze;
 static uint32_t live_lights(void){uint32_t mask=0;for(int i=0;i<4;i++)if(fixtures[i].on)mask|=1u<<i;return mask;}
 static int room_has_zombies(int id){return id==1||id==3;}
-static int blocks_enemy(V p){if(!room_has_zombies(room_id))return 0;for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){V d=sub(p,game_state.enemy[i].p);if(d.x*d.x+d.z*d.z<.62f*.62f)return 1;}return 0;}
+static int __attribute__((unused)) blocks_enemy(V p){if(!room_has_zombies(room_id))return 0;for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0){V d=sub(p,game_state.enemy[i].p);if(d.x*d.x+d.z*d.z<.62f*.62f)return 1;}return 0;}
 static void encounter_reset(void){
     memset(&game_state,0,sizeof(game_state));memset((void*)&encounter_stats,0,sizeof(encounter_stats));
     game_state.initialized=1;game_state.hp=100;game_state.ammo=12;game_state.saved_camera=vec(0,1.7f,-2.8f);

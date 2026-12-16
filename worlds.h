@@ -6,7 +6,7 @@ static MeshSlot room_mesh,weapon_mesh,torch_mesh,npc_mesh[4];
 #include "room_clusters.h"
 static float corridor_length=28.0f,corridor_height=4.8f;
 static V gallery_return_camera;static float gallery_return_yaw,gallery_return_pitch;static Fixture gallery_return_lights[4];
-static V npc_positions[4];static float npc_scale[4];static int npc_material[4]={4,5,10,11};static int npc_count,room_before_gallery,dialog_actor,dialog_line;
+static V npc_positions[4];static float npc_scale[4],npc_radius[4];static int npc_material[4]={4,5,10,11};static int npc_count,room_before_gallery,dialog_actor,dialog_line;
 static V npc_home[4];static int npc_rig[4],npc_spin[4];static const char *npc_names[4];static volatile uint32_t knight_draws;
 static float daven_anim_t,daven_yaw;static int daven_walking,daven_dir=1;
 #define WORLD_ROOM_COUNT 7
@@ -52,7 +52,7 @@ static void loading_screen(const char *name){
     pvr_wait_ready();pvr_scene_begin();pvr_list_begin(PVR_LIST_OP_POLY);pvr_list_finish();pvr_list_begin(PVR_LIST_TR_POLY);
     rect(&ui_hdr,0,0,640,480,0xff080e14,1,0,0,0,0);text(42,195,"OPENING DOOR / LOADING AREA",0xff9bdecc);text(42,226,name,0xffc3d1dd);pvr_list_finish();pvr_scene_finish();pvr_wait_ready();
 }
-static void load_npc(int slot,const char *name,const char *label,V position){char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);load_mesh_slot(&npc_mesh[slot],path);int is_sage=strcmp(name,"sage")==0;int is_daven=strcmp(name,"daven")==0;int color=is_daven?512:is_sage?128:256,normal=is_daven?512:is_sage?128:256;load_material(npc_material[slot],base,color,normal,0,is_daven||strcmp(name,"emily")==0?0:128);npc_positions[slot]=npc_home[slot]=position;npc_rig[slot]=strcmp(name,"sun")==0?1:strcmp(name,"hollow")==0?2:0;npc_spin[slot]=0;npc_scale[slot]=strcmp(name,"sun")==0?.95f:.62f;npc_names[slot]=label;if(strcmp(name,"hollow")==0)npc_mesh[slot].m.flags|=2;npc_count=slot+1;}
+static void load_npc(int slot,const char *name,const char *label,V position){char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);load_mesh_slot(&npc_mesh[slot],path);int is_sage=strcmp(name,"sage")==0;int is_daven=strcmp(name,"daven")==0;int color=is_daven?512:is_sage?128:256,normal=is_daven?512:is_sage?128:256;load_material(npc_material[slot],base,color,normal,0,is_daven||strcmp(name,"emily")==0?0:128);npc_positions[slot]=npc_home[slot]=position;npc_rig[slot]=strcmp(name,"sun")==0?1:strcmp(name,"hollow")==0?2:0;npc_spin[slot]=0;npc_scale[slot]=strcmp(name,"sun")==0?.95f:.62f;npc_radius[slot]=.68f;npc_names[slot]=label;if(strcmp(name,"hollow")==0)npc_mesh[slot].m.flags|=2;npc_count=slot+1;}
 static void load_npc_anim(const char *path,uint32_t expected_nv){
     free(animation_data);animation_data=NULL;animation_poses=NULL;size_t bytes;
     animation_data=load_file(path,&bytes);
@@ -64,16 +64,26 @@ static void load_exhibit(int slot,const char *name,const char *label,V position,
     char base[128],path[160];snprintf(base,sizeof(base),"/cd/npc/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);
     load_mesh_slot(&npc_mesh[slot],path);load_material(npc_material[slot],base,256,256,0,0);
     npc_positions[slot]=npc_home[slot]=position;npc_scale[slot]=scale;npc_rig[slot]=0;npc_spin[slot]=spin;npc_names[slot]=label;
+    npc_radius[slot]=strcmp(name,"lythos")==0?1.15f:strcmp(name,"gargoyle")==0?1.05f:strcmp(name,"iron")==0?.85f:.68f;
     if(double_sided)npc_mesh[slot].m.flags|=2;
     npc_count=slot+1;
 }
 static void load_prop_display(int slot,const char *name,const char *label,V position,float scale){
     char base[128],path[160];snprintf(base,sizeof(base),"/cd/props/%s",name);snprintf(path,sizeof(path),"%s/mesh.bin",base);
     load_mesh_slot(&npc_mesh[slot],path);load_material(npc_material[slot],base,256,256,0,0);
-    npc_positions[slot]=npc_home[slot]=position;npc_scale[slot]=scale;npc_rig[slot]=0;npc_spin[slot]=1;npc_names[slot]=label;
+    npc_positions[slot]=npc_home[slot]=position;npc_scale[slot]=scale;npc_rig[slot]=0;npc_spin[slot]=1;npc_radius[slot]=.55f;npc_names[slot]=label;
     npc_count=slot+1;
 }
-static int blocks_npc(V p){for(int i=0;i<npc_count;i++){V d=sub(p,npc_positions[i]);if(d.x*d.x+d.z*d.z<.65f*.65f)return 1;}return 0;}
+static V push_out_actors(V p){
+    if(room_has_zombies(room_id)){
+        for(int i=0;i<2;i++)if(game_state.enemy[i].hp>0)p=push_out_circle(p,game_state.enemy[i].p,0.78f);
+    }
+    for(int i=0;i<npc_count;i++){
+        float r=npc_radius[i]>0.1f?npc_radius[i]:0.68f;
+        p=push_out_circle(p,npc_positions[i],r);
+    }
+    return p;
+}
 static int hub_looked_spoke(void){
     if(room_id!=0)return -1;
     int best=-1;float best_s=.84f;
@@ -160,7 +170,7 @@ static void world_load(int next,int from_spoke){
     }else{
         camera=vec(0,1.7f,-2.5f);yaw=0;
     }
-    pitch=0;door_cooldown=1.2f;game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
+    pitch=0;smooth_ax=smooth_ay=0;door_cooldown=1.2f;game_state.saved_camera=camera;game_state.saved_yaw=yaw;game_state.saved_pitch=pitch;
     if(!weapon_mesh.m.v)load_weapon();if(!torch_mesh.m.v)load_torch();last_time=timer_us_gettime64();world_tick_stats();
 }
 static void world_initialize(void){

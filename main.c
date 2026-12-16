@@ -227,8 +227,9 @@ static void update_camera(void){
 }
 static int room_has_divider(int id){return id==1;}
 static int room_is_stone(int id){return id==3||id==4;}
-static int blocks_npc(V p);
+static V push_out_actors(V p);
 static int hub_looked_spoke(void);
+static float smooth_ax,smooth_ay;
 static void select_surface_light(V p){
     if(!encounter_on){selected_is_torch=0;return;}
     float best=0;selected_power=0;selected_falloff=.14f;selected_is_torch=0;
@@ -571,30 +572,68 @@ static void build_torch_cookie(void){
     }
     free(buf);
 }
-static void move_camera(V step){
+static V push_out_box(V p,float x0,float x1,float z0,float z1,float r){
+    float ex0=x0-r,ex1=x1+r,ez0=z0-r,ez1=z1+r;
+    if(p.x>ex0&&p.x<ex1&&p.z>ez0&&p.z<ez1){
+        float dl=p.x-ex0,dr=ex1-p.x,db=p.z-ez0,df=ez1-p.z;
+        float m=dl;int edge=0;
+        if(dr<m){m=dr;edge=1;}if(db<m){m=db;edge=2;}if(df<m){m=df;edge=3;}
+        if(edge==0)p.x=ex0;else if(edge==1)p.x=ex1;else if(edge==2)p.z=ez0;else p.z=ez1;
+    }
+    return p;
+}
+static V push_out_circle(V p,V c,float r){
+    float dx=p.x-c.x,dz=p.z-c.z,d2=dx*dx+dz*dz;
+    if(d2<r*r){
+        if(d2<0.0001f){p.z-=r;return p;}
+        float inv=r*frsqrt(d2);p.x=c.x+dx*inv;p.z=c.z+dz*inv;
+    }
+    return p;
+}
+static V resolve_collision(V p){
     if(encounter_on&&room_id==0){
-        /* Circular Central Hub Rotunda movement + walk-through spoke portals */
-        V next=add(camera,step);
-        float r2=next.x*next.x+next.z*next.z;
-        if(r2>8.35f*8.35f){float inv=8.35f/fsqrt(r2);next.x*=inv;next.z*=inv;}
-        if(r2<1.55f*1.55f&&r2>0.0001f){float inv=1.55f/fsqrt(r2);next.x*=inv;next.z*=inv;}
-        camera=next;
-        if(door_cooldown<=0){
-            for(int s=0;s<6;s++){
-                float a=s*(PI/3.0f);float dx=camera.x-sinf(a)*8.5f,dz=camera.z-cosf(a)*8.5f;
-                if(dx*dx+dz*dz<2.15f*2.15f){world_load(s+1,0);return;}
+        /* Circular Hub Rotunda: clean clearance inside 12-sided walls + sliding AABB around central dais */
+        p=push_out_box(p,-1.15f,1.15f,-1.15f,1.15f,0.42f);
+        float r2=p.x*p.x+p.z*p.z;
+        if(r2>8.05f*8.05f){float inv=8.05f*frsqrt(r2);p.x*=inv;p.z*=inv;}
+        return p;
+    }
+    float xlim=(encounter_on&&room_is_stone(room_id))?3.15f:3.30f;
+    p.x=clamp(p.x,-xlim,xlim);p.z=clamp(p.z,-4.35f,22.10f);
+    if(!encounter_on)p=push_out_box(p,-1.65f,1.65f,2.0f,5.0f,0.38f);
+    if(!encounter_on||room_has_divider(room_id)){
+        p=push_out_box(p,-4.0f,-1.6f,10.7f,11.0f,0.35f);
+        p=push_out_box(p,1.6f,4.0f,10.7f,11.0f,0.35f);
+    }
+    if(encounter_on&&room_id==4)p=push_out_box(p,-1.35f,1.35f,7.65f,10.35f,0.40f);
+    if(encounter_on&&room_id==5)p=push_out_box(p,-0.75f,0.75f,5.75f,7.25f,0.38f);
+    if(encounter_on)p=push_out_actors(p);
+    /* Final outer wall clamp so an actor can never push the player through a wall */
+    p.x=clamp(p.x,-xlim,xlim);p.z=clamp(p.z,-4.35f,22.10f);
+    if(!encounter_on||room_has_divider(room_id)){
+        p=push_out_box(p,-4.0f,-1.6f,10.7f,11.0f,0.35f);
+        p=push_out_box(p,1.6f,4.0f,10.7f,11.0f,0.35f);
+    }
+    return p;
+}
+static void move_camera(V step){
+    /* Substep large movements so low-FPS frames can never tunnel through walls or doors */
+    int sub=1;float len2=step.x*step.x+step.z*step.z;
+    if(len2>0.22f*0.22f)sub=(int)(fsqrt(len2)/0.20f)+1;
+    if(sub>6)sub=6;
+    V ds=mul(step,1.0f/(float)sub);
+    for(int s=0;s<sub;s++){
+        camera=resolve_collision(add(camera,ds));
+        if(encounter_on&&door_cooldown<=0){
+            if(room_id==0){
+                for(int sp=0;sp<6;sp++){
+                    float a=sp*(PI/3.0f);float dx=camera.x-sinf(a)*8.25f,dz=camera.z-cosf(a)*8.25f;
+                    if(dx*dx+dz*dz<1.95f*1.95f){world_load(sp+1,0);return;}
+                }
+            }else if(fabsf(camera.x)<1.8f&&camera.z<-3.95f){
+                world_load(0,room_id);return;
             }
         }
-        return;
-    }
-    V next=add(camera,step);next.x=clamp(next.x,-3.4f,3.4f);next.z=clamp(next.z,-4.45f,22.2f);
-    if(!encounter_on&&next.z>1.65f&&next.z<5.35f&&fabsf(next.x)<1.95f)next=camera;
-    if((!encounter_on||room_has_divider(room_id))&&next.z>10.3f&&next.z<11.3f&&fabsf(next.x)>1.3f)next=camera;
-    if(encounter_on&&(blocks_enemy(next)||blocks_npc(next)))next=camera;
-    camera=next;
-    /* Seamless walk-through return portal back into the Circular Hub! */
-    if(encounter_on&&door_cooldown<=0&&fabsf(camera.x)<1.8f&&camera.z<-3.95f){
-        world_load(0,room_id);return;
     }
 }
 static void rect(const pvr_poly_hdr_t *h,float x,float y,float w,float height,uint32_t color,float z,float u,float v,float uw,float vh){
@@ -632,18 +671,33 @@ static void hud(void){
     if(error_text[0])text(30,110,error_text,0xffff7265);
     if(walk_mode){rect(&ui_hdr,317,239,6,2,0xff9bdecc,10,0,0,0,0);rect(&ui_hdr,319,237,2,6,0xff9bdecc,10,0,0,0,0);}
 }
+static float shape_stick(float raw){
+    float a=fabsf(raw);
+    if(a<=0.18f)return 0.0f;
+    float t=(a-0.18f)*(1.0f/0.82f);
+    /* Quadratic precision curve: steady micro-aim near center, responsive at full deflection */
+    float shaped=t*(0.26f+0.74f*t);
+    return raw<0.0f?-shaped:shaped;
+}
 static void process_controls(cont_state_t *s){
     uint32_t pressed=s->buttons&~last_buttons;last_buttons=s->buttons;
-    if(pause_mode){menu_input(s,pressed);return;}
+    if(pause_mode){smooth_ax=smooth_ay=0;menu_input(s,pressed);return;}
+    float step_dt=fminf(dt,0.05f);
     if(encounter_on){
         if(pressed&CONT_START){pause_mode=1;menu_choice=0;return;}
         if(s->rtrig>100)encounter_fire();static int previous_torch;int torch=s->ltrig>100;if(torch&&!previous_torch)flashlight=!flashlight;previous_torch=torch;
         if(pressed&CONT_DPAD_UP)world_interact();if(pressed&CONT_DPAD_DOWN)encounter_reload();
         if(pressed&CONT_DPAD_LEFT)world_cycle_weapon();if(pressed&CONT_DPAD_RIGHT){pause_mode=2;return;}
-        float ax=s->joyx/128.0f,ay=s->joyy/128.0f;if(fabsf(ax)<.15f)ax=0;if(fabsf(ay)<.15f)ay=0;
-        if(game_state.hp>0){yaw+=ax*dt*2.05f;pitch=clamp(pitch+(invert_look?ay:-ay)*dt*1.65f,-1.25f,1.35f);
+        float tx=shape_stick(s->joyx/128.0f),ty=shape_stick(s->joyy/128.0f);
+        float blend=clamp(step_dt*14.0f,0.0f,1.0f);
+        smooth_ax+=(tx-smooth_ax)*blend;smooth_ay+=(ty-smooth_ay)*blend;
+        if(fabsf(smooth_ax)<0.002f)smooth_ax=0;if(fabsf(smooth_ay)<0.002f)smooth_ay=0;
+        if(game_state.hp>0){
+            yaw+=smooth_ax*step_dt*1.45f;
+            pitch=clamp(pitch+(invert_look?smooth_ay:-smooth_ay)*step_dt*1.10f,-1.25f,1.35f);
             float fwd=((s->buttons&CONT_Y)?1:0)-((s->buttons&CONT_A)?1:0),side=((s->buttons&CONT_B)?1:0)-((s->buttons&CONT_X)?1:0);
-            float gain=fwd&&side?.70710678f:1;V step=vec(sinf(yaw)*fwd+cosf(yaw)*side,0,cosf(yaw)*fwd-sinf(yaw)*side);move_camera(mul(step,dt*2.7f*gain));}
+            float gain=fwd&&side?.70710678f:1;V step=vec(sinf(yaw)*fwd+cosf(yaw)*side,0,cosf(yaw)*fwd-sinf(yaw)*side);move_camera(mul(step,step_dt*2.65f*gain));
+        }
         return;
     }
     if(pressed&CONT_A)bump_on=!bump_on;if(pressed&CONT_B){if(s->ltrig>100&&s->rtrig>100)flashlight=!flashlight;else extra_on=!extra_on;}

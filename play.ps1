@@ -15,8 +15,16 @@ if (Test-Path -LiteralPath $configFile) {
         if ($config -match "(?m)^$k\s*=") { $config=[regex]::Replace($config,"(?m)^$k\s*=.*$","$($kv[0])=$v") }
         else { $config=$config.Replace('[config]',"[config]`n$($kv[0])=$v") }
     }
+    if ($useStrict) {
+        if ($config -match '(?m)^\[input\]') {
+            if ($config -match '(?m)^MouseToStick\s*=') { $config=[regex]::Replace($config,'(?m)^MouseToStick\s*=.*$','MouseToStick=yes') }
+            else { $config=$config.Replace('[input]',"[input]`nMouseToStick=yes") }
+        } else {
+            $config += "`n[input]`nMouseToStick=yes`nMouseSensitivity=100`n"
+        }
+    }
 } else {
-    $config="[config]`nUseReios=yes`nDreamcast.Region=1`nDreamcast.Language=1`nDynarec.Enabled=yes`nFastGDRomLoad=yes`nDreamcast.RamMod32MB=no`nrend.EmulateFramebuffer=no`npvr.StrictTAValidation=$strictVal`npvr.StrictTiming=$strictVal`nrend.NativeDepthInterpolation=yes`nrend.Resolution=480`nrend.PerPixelLayers=64`npvr.rend=6`nDiscordPresence=no`n"
+    $config="[config]`nUseReios=yes`nDreamcast.Region=1`nDreamcast.Language=1`nDynarec.Enabled=yes`nFastGDRomLoad=yes`nDreamcast.RamMod32MB=no`nrend.EmulateFramebuffer=no`npvr.StrictTAValidation=$strictVal`npvr.StrictTiming=$strictVal`nrend.NativeDepthInterpolation=yes`nrend.Resolution=480`nrend.PerPixelLayers=64`npvr.rend=6`nDiscordPresence=no`n[input]`nMouseToStick=$strictVal`nMouseSensitivity=100`n"
 }
 [IO.File]::WriteAllText($configFile,$config,(New-Object Text.UTF8Encoding($false)))
 $playState=Join-Path $sectorRoot 'play-state'

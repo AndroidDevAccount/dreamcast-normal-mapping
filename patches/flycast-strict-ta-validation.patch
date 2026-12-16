@@ -1,13 +1,14 @@
-﻿From 4c2b2a3dd93cf570e82d69d18f64f6737431d65b Mon Sep 17 00:00:00 2001
+﻿From db902c1e3abcba584e2ad7983abb1b0efc45202d Mon Sep 17 00:00:00 2001
 From: Phil G <goluphi@gmail.com>
 Date: Tue, 15 Dec 2026 14:05:51 -0600
 Subject: [PATCH] pvr: add opt-in StrictTAValidation for PowerVR2 TA/OPB/VRAM
  checks
 
 ---
- core/cfg/option.cpp          |   2 +
- core/cfg/option.h            |   2 +
+ core/cfg/option.cpp          |   3 +
+ core/cfg/option.h            |   3 +
  core/hw/holly/holly_intc.h   |   9 +-
+ core/hw/maple/maple_cfg.cpp  |  30 +++
  core/hw/pvr/CMakeLists.txt   |   2 +
  core/hw/pvr/pvr_regs.cpp     |  25 +-
  core/hw/pvr/spg.cpp          |   6 +-
@@ -15,13 +16,15 @@ Subject: [PATCH] pvr: add opt-in StrictTAValidation for PowerVR2 TA/OPB/VRAM
  core/hw/pvr/ta_strict.cpp    | 503 +++++++++++++++++++++++++++++++++++
  core/hw/pvr/ta_strict.h      |  11 +
  core/hw/sh4/dyna/decoder.cpp |   3 +-
+ core/input/mouse.cpp         |   2 +
+ core/sdl/sdl.cpp             |  13 +
  core/ui/settings_video.cpp   |   5 +
- 11 files changed, 568 insertions(+), 10 deletions(-)
+ 14 files changed, 615 insertions(+), 10 deletions(-)
  create mode 100644 core/hw/pvr/ta_strict.cpp
  create mode 100644 core/hw/pvr/ta_strict.h
 
 diff --git a/core/cfg/option.cpp b/core/cfg/option.cpp
-index 575622c..ecd5220 100644
+index 575622c..977c70e 100644
 --- a/core/cfg/option.cpp
 +++ b/core/cfg/option.cpp
 @@ -119,6 +119,8 @@ Option<bool> NativeDepthInterpolation("rend.NativeDepthInterpolation", true);
@@ -33,8 +36,16 @@ index 575622c..ecd5220 100644
  Option<bool> FixUpscaleBleedingEdge("rend.FixUpscaleBleedingEdge", true);
  Option<bool> CustomGpuDriver("rend.CustomGpuDriver", false);
  Option<bool> FramePacing("rend.FramePacing", true);
+@@ -196,6 +198,7 @@ Option<bool> OmxAudioHdmi("audio_hdmi", true, "omx");
+ // Maple
+ 
+ Option<int> MouseSensitivity("MouseSensitivity", 100, "input");
++Option<bool> MouseToStick("MouseToStick", false, "input");
+ Option<int> VirtualGamepadVibration("VirtualGamepadVibration", 20, "input");
+ Option<int> VirtualGamepadTransparency("VirtualGamepadTransparency", 37, "input");
+ 
 diff --git a/core/cfg/option.h b/core/cfg/option.h
-index 05f9489..f6e41fd 100644
+index 05f9489..29d7d4c 100644
 --- a/core/cfg/option.h
 +++ b/core/cfg/option.h
 @@ -475,6 +475,8 @@ extern Option<bool> VblankPacing;
@@ -46,6 +57,14 @@ index 05f9489..f6e41fd 100644
  extern Option<bool> FixUpscaleBleedingEdge;
  extern Option<bool> CustomGpuDriver;
  extern Option<bool> FramePacing;
+@@ -552,6 +554,7 @@ extern Option<bool> OmxAudioHdmi;
+ // Maple
+ 
+ extern Option<int> MouseSensitivity;
++extern Option<bool> MouseToStick;
+ extern Option<int> VirtualGamepadVibration;
+ extern Option<int> VirtualGamepadTransparency;
+ extern std::array<Option<MapleDeviceType>, 4> MapleMainDevices;
 diff --git a/core/hw/holly/holly_intc.h b/core/hw/holly/holly_intc.h
 index f803ebe..a3894a3 100644
 --- a/core/hw/holly/holly_intc.h
@@ -68,6 +87,54 @@ index f803ebe..a3894a3 100644
  		//bit 6 = PVRIF : Illegal Address set
  		//bit 7 = PVRIF : DMA over run
  		holly_MAPLE_ILLADDR = holly_err | 0x08,  //bit 8 = MAPLE : Illegal Address set
+diff --git a/core/hw/maple/maple_cfg.cpp b/core/hw/maple/maple_cfg.cpp
+index 300d6be..5f7ad83 100644
+--- a/core/hw/maple/maple_cfg.cpp
++++ b/core/hw/maple/maple_cfg.cpp
+@@ -9,6 +9,8 @@
+ #include "serialize.h"
+ #include "input/maplelink.h"
+ #include "input/mouse.h"
++#include <algorithm>
++#include <cmath>
+ 
+ MapleInputState mapleInputState[4];
+ extern bool maple_ddt_pending_reset;
+@@ -89,6 +91,34 @@ void MapleConfigMap::GetInput(PlainJoystickState* pjs)
+ 		pjs->trigger[PJTI_L] = inputState.halfAxes[PJTI_L] >> 8;
+ 		pjs->trigger[PJTI_L2] = inputState.halfAxes[PJTI_L2] >> 8;
+ 		pjs->trigger[PJTI_R2] = inputState.halfAxes[PJTI_R2] >> 8;
++
++		if (config::MouseToStick && playerNum() == 0)
++		{
++			float dx = 0.f, dy = 0.f;
++			{
++				std::lock_guard<std::mutex> lock(relPosMutex);
++				dx = mo_x_delta[0];
++				dy = mo_y_delta[0];
++				// Short exponential decay across 60 Hz Maple polls so lower-FPS games
++				// never drop micro mouse movements while still stopping crisply.
++				mo_x_delta[0] = (std::fabs(dx) < 0.12f) ? 0.f : dx * 0.55f;
++				mo_y_delta[0] = (std::fabs(dy) < 0.12f) ? 0.f : dy * 0.55f;
++			}
++			auto applyMouse = [](float delta, s16 stickBase) -> u8 {
++				if (std::fabs(delta) < 0.08f)
++					return GetBtFromSgn(stickBase);
++				float sign = delta > 0.f ? 1.f : -1.f;
++				float mag = std::min(1.0f, 0.20f + std::fabs(delta) * 0.055f);
++				s32 v = (s32)stickBase + (s32)(sign * mag * 32767.f);
++				return GetBtFromSgn((s16)std::clamp(v, -32768, 32767));
++			};
++			pjs->joy[PJAI_X1] = applyMouse(dx, inputState.fullAxes[PJAI_X1]);
++			pjs->joy[PJAI_Y1] = applyMouse(dy, inputState.fullAxes[PJAI_Y1]);
++			if ((mo_buttons[0] & (1 << Mouse::LEFT_BUTTON)) == 0)
++				pjs->trigger[PJTI_R] = 255;
++			if ((mo_buttons[0] & (1 << Mouse::RIGHT_BUTTON)) == 0)
++				pjs->trigger[PJTI_L] = 255;
++		}
+ 	}
+ 	else if (settings.platform.isAtomiswave())
+ 	{
 diff --git a/core/hw/pvr/CMakeLists.txt b/core/hw/pvr/CMakeLists.txt
 index 5b58e7c..ed6a362 100644
 --- a/core/hw/pvr/CMakeLists.txt
@@ -752,6 +819,57 @@ index 1fff5ee..0850e26 100644
  
  	//make sure we don't use wayy-too-few cycles
  	blk->guest_cycles = std::max(1U, blk->guest_cycles);
+diff --git a/core/input/mouse.cpp b/core/input/mouse.cpp
+index d6773a6..5fad9df 100644
+--- a/core/input/mouse.cpp
++++ b/core/input/mouse.cpp
+@@ -70,6 +70,8 @@ void Mouse::setButton(Button button, bool pressed)
+ 		// Don't register mouse clicks as gamepad presses when gui is open
+ 		// This makes the gamepad presses to be handled first and the mouse position to be ignored
+ 		return;
++	if (config::MouseToStick && !is_detecting_input())
++		return;
+ 	gamepad_btn_input(button, pressed);
+ }
+ 
+diff --git a/core/sdl/sdl.cpp b/core/sdl/sdl.cpp
+index 04e6a60..2571563 100644
+--- a/core/sdl/sdl.cpp
++++ b/core/sdl/sdl.cpp
+@@ -425,6 +425,11 @@ void input_sdl_handle()
+ 					};
+ 					if (event.type == SDL_KEYDOWN)
+ 					{
++						if (config::MouseToStick && mouseCaptured && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
++						{
++							captureMouse(false);
++							break;
++						}
+ 						// Left-Alt + Left-CTRL toggles mouse capture
+ 						if ((event.key.keysym.mod & KMOD_LALT) && (event.key.keysym.mod & KMOD_LCTRL)
+ 								&& !(is_key_mapped(SDL_SCANCODE_LALT) || is_key_mapped(SDL_SCANCODE_LCTRL)))
+@@ -466,6 +471,8 @@ void input_sdl_handle()
+ 				}
+ 				else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+ 				{
++					if (mouseCaptured)
++						captureMouse(false);
+ 					if (window_fullscreen)
+ 						SDL_ShowCursor(SDL_ENABLE);
+ 				}
+@@ -552,6 +559,12 @@ void input_sdl_handle()
+ 			case SDL_MOUSEBUTTONDOWN:
+ 			case SDL_MOUSEBUTTONUP:
+ 				{
++					if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT
++							&& config::MouseToStick && gameRunning && !gui_is_open() && !mouseCaptured)
++					{
++						captureMouse(true);
++						break;
++					}
+ 					Uint8 button;
+ 					gui_set_mouse_position(event.button.x, event.button.y, false);
+ 					// Swap middle and right clicks for GUI
 diff --git a/core/ui/settings_video.cpp b/core/ui/settings_video.cpp
 index 2b6a79e..11e925f 100644
 --- a/core/ui/settings_video.cpp

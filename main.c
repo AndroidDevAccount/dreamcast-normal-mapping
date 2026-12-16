@@ -220,8 +220,10 @@ static void update_camera(void){
     mat_load(&screen_matrix);
     selected_power=1;selected_color=vec(.86f,.90f,.96f);reflection_scale=1;
     light=vec(sinf(light_angle)*3.6f,light_y,3.5f-cosf(light_angle)*3.6f);
-    if(walk_mode&&flashlight)light=add(camera,add(mul(right,-.48f),mul(up,-.26f)));
-    flashlight_position=add(camera,add(add(mul(right,-.48f),mul(up,-.26f)),mul(forward,.25f)));
+    if(walk_mode&&flashlight)light=add(camera,add(mul(right,-.16f),mul(up,-.10f)));
+    /* Place flashlight origin slightly behind the camera so close zombies, weapons,
+     * and near walls NEVER get behind the light or collapse to black dot(n,l)<0. */
+    flashlight_position=add(camera,add(add(mul(right,-.16f),mul(up,-.10f)),mul(forward,-.35f)));
 }
 static int room_is_industrial(int id){return id==0||id==2||id==4;}
 static void select_surface_light(V p){
@@ -235,12 +237,12 @@ static void select_surface_light(V p){
         float score=lamp_power/(1+dot(sub(lp,p),sub(lp,p))*.14f);if(score>best){best=score;light=lp;selected_power=lamp_power;selected_color=lamp_col;selected_is_torch=0;}}
     if(flashlight||gun_flash>0){
         V to=sub(p,flashlight_position);float d=dot(to,to);
-        /* Wide smooth directional check so panels NEVER snap hard on/off or black out up close. */
+        /* Wide smooth directional check so panels and close zombies NEVER snap off or black out. */
         float facing=dot(norm(to),forward);
-        float wide_cone=clamp((facing+.20f)/1.20f,0.18f,1.0f);
-        float strength=gun_flash>0?4.8f:2.6f;
-        float score=strength*wide_cone/(1+d*.055f);
-        if(score>best){best=score;light=flashlight_position;selected_power=strength;selected_falloff=.055f;selected_color=gun_flash>0?vec(1,.76f,.37f):vec(.93f,.97f,1);selected_is_torch=1;}
+        float wide_cone=clamp((facing+.25f)/1.25f,0.28f,1.0f);
+        float strength=gun_flash>0?5.5f:3.8f;
+        float score=strength*wide_cone/(1+d*.032f);
+        if(score>best){best=score;light=flashlight_position;selected_power=strength;selected_falloff=.032f;selected_color=gun_flash>0?vec(1,.78f,.42f):vec(.95f,.98f,1);selected_is_torch=1;}
     }
     reflection_scale=clamp(best*1.2f,0,1);
 }
@@ -248,25 +250,25 @@ static void lighting(V p,V n,uint32_t *base,uint32_t *spec,uint32_t *bp){
     V l=sub(light,p);float dist=dot(l,l);l=mul(l,frsqrt(fmaxf(dist,0.000001f)));
     float power=selected_power/(1.0f+dist*(encounter_on?selected_falloff:.022f));
     if(encounter_on&&selected_is_torch){
-        /* Soft wide falloff in the bump pass so close wall corners NEVER black out;
-         * the per-pixel 128x128 radial cookie pass carves the crisp circular Doom 3 beam. */
-        float c=clamp((dot(mul(l,-1),forward)+.10f)/1.10f,0.22f,1.0f);
+        /* Soft wide falloff in the bump pass so close zombies and walls stay brightly lit;
+         * the per-pixel 128x128 radial cookie pass carves the bright circular Doom 3 beam. */
+        float c=clamp((dot(mul(l,-1),forward)+.18f)/1.18f,0.32f,1.0f);
         power*=c;
     }else if(!encounter_on&&walk_mode&&flashlight){
         float cone=clamp((dot(mul(l,-1),forward)-.65f)/.35f,0,1);
         power*=cone*cone;
     }
     float nl=dot(n,l),nz=clamp(nl,0,1);
-    uint32_t ambient=encounter_on?12:48;
+    uint32_t ambient=encounter_on?22:48;
     /* PowerVR2 silicon computes k1 + k2*sin(S) + k3*cos(S)*cos(R-Q) in 8-bit wraparound.
      * Clamping strength <= (252 - ambient)/255 guarantees k1 + hypot(k2, k3) <= 252 (no black blotches).
-     * Tilting elevation slightly (nz_bump = nz * 0.72) keeps k3 directional bump relief strong
-     * even on front-facing surfaces hit directly by the flashlight! */
+     * Tilting elevation slightly (nz_bump = nz * 0.86) gives strong front-facing brightness
+     * while keeping k3 directional normal-map relief crisp even head-on under the flashlight. */
     float max_strength=(252.0f-(float)ambient)*(1.0f/255.0f);
-    float strength=fminf(.90f*power,max_strength);
-    float nz_bump=nz*0.72f;
+    float strength=fminf(.95f*power,max_strength);
+    float nz_bump=nz*0.86f;
     int k2=(int)(255.0f*strength*nz_bump);
-    int k3=nl<-.04f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz_bump*nz_bump)));
+    int k3=nl<-.06f?0:(int)(255.0f*strength*fsqrt(fmaxf(0.0f,1.0f-nz_bump*nz_bump)));
     uint32_t limit=253u-ambient;
     if((uint32_t)(k2*k2+k3*k3)>limit*limit){k2=(k2*248)>>8;k3=(k3*248)>>8;}
     *bp=(ambient<<24)|((uint32_t)clamp(k2,0,255)<<16)|((uint32_t)clamp(k3,0,255)<<8);
@@ -405,23 +407,26 @@ static void draw_geometry(int pass){
 }
 static void draw_flashlight_cookie(void){
     if(!torchmem||!encounter_on||(!flashlight&&gun_flash<=0))return;
-    const float cx=324.0f,cy=244.0f,inv_d=1.0f/280.0f;
+    const float cx=324.0f,cy=244.0f,inv_d=1.0f/420.0f;
 #ifndef pvr_prim
     pvr_dr_state_t dr;pvr_dr_init(&dr);
 #endif
-    /* Pass A: DESTCOLOR+ONE boosts underlying normal-mapped pixels inside the circular cone.
-     * Pass B: SRCALPHA+ONE adds a smooth, continuous diffuse radial flashlight wash across panel seams,
-     * getting strictly brighter as v.z increases (walking closer to a wall). */
-    for(int layer=0;layer<2;layer++){
-        const pvr_poly_hdr_t *hdr=layer==0?&torch_hdr:&torch_glow_hdr;
+    /* Layer 0 (DESTCOLOR+ONE): doubles underlying normal-mapped brightness across the corridor.
+     * Layer 1 (DESTCOLOR+ONE): close-range overdrive (< 4m) boosts normal-mapped zombies/walls up to 4x!
+     * Layer 2 (ONE+ONE): smooth diffuse radial beam wash that intensifies sharply at close range so
+     * close zombies and walls get WAY brighter and never turn black under the flashlight. */
+    for(int layer=0;layer<3;layer++){
+        const pvr_poly_hdr_t *hdr=layer<2?&torch_hdr:&torch_glow_hdr;
         int header_sent=0;
         for(int i=0;i<ndraw;i++){
             DT *d=&draws[i];
             if(d->mat==2||d->mat==6||material_is_cutout(d->mat))continue;
             pvr_vertex_t *p0=&d->v[0],*p1=&d->v[1],*p2=&d->v[2];
-            if((p0->x<140&&p1->x<140&&p2->x<140)||(p0->x>508&&p1->x>508&&p2->x>508)||
-               (p0->y<60&&p1->y<60&&p2->y<60)||(p0->y>428&&p1->y>428&&p2->y>428))continue;
-            if(p0->z<0.025f&&p1->z<0.025f&&p2->z<0.025f)continue;
+            float zmax=fmaxf(p0->z,fmaxf(p1->z,p2->z));
+            if(zmax<0.02f)continue;
+            if(layer==1&&zmax<0.25f)continue;
+            if(zmax<0.55f&&((p0->x<80&&p1->x<80&&p2->x<80)||(p0->x>568&&p1->x>568&&p2->x>568)||
+               (p0->y<10&&p1->y<10&&p2->y<10)||(p0->y>478&&p1->y>478&&p2->y>478)))continue;
             if(!header_sent){
 #ifndef pvr_prim
                 pvr_poly_hdr_t *hd=(pvr_poly_hdr_t*)pvr_dr_target(dr);*hd=*hdr;pvr_dr_commit(hd);
@@ -432,17 +437,21 @@ static void draw_flashlight_cookie(void){
             }
             for(int j=0;j<3;j++){
                 pvr_vertex_t v=d->v[j];
-                v.u=0.5f+(v.x-cx)*inv_d;
-                v.v=0.5f+(v.y-cy)*inv_d;
-                /* Strictly monotonic with 1/distance (v.z): closer wall = brighter beam! */
-                float att=clamp((v.z-0.015f)*5.5f,0.0f,1.0f);
+                /* Clamp projected UVs so near-clipped triangles never warp black edge texels across the screen. */
+                v.u=clamp(0.5f+(v.x-cx)*inv_d,-0.25f,1.25f);
+                v.v=clamp(0.5f+(v.y-cy)*inv_d,-0.25f,1.25f);
                 if(layer==0){
-                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?210.0f:255.0f)),bb=(int)(att*(gun_flash>0?120.0f:255.0f));
+                    float att=clamp((v.z-0.015f)*6.5f,0.0f,1.0f);
+                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?215.0f:255.0f)),bb=(int)(att*(gun_flash>0?130.0f:255.0f));
+                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
+                }else if(layer==1){
+                    float att=clamp((v.z-0.25f)*1.4f,0.0f,1.0f);
+                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?215.0f:255.0f)),bb=(int)(att*(gun_flash>0?135.0f:255.0f));
                     v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
                 }else{
-                    int alpha=(int)(att*(gun_flash>0?115.0f:88.0f));
-                    int br=255,bg=gun_flash>0?205:245,bb=gun_flash>0?120:255;
-                    v.argb=(alpha<<24)|(br<<16)|(bg<<8)|bb;
+                    float att=clamp(0.06f+(v.z-0.02f)*0.22f,0.0f,gun_flash>0?0.42f:0.28f);
+                    int br=(int)(att*255.0f),bg=(int)(att*(gun_flash>0?210.0f:246.0f)),bb=(int)(att*(gun_flash>0?125.0f:255.0f));
+                    v.argb=0xff000000|(br<<16)|(bg<<8)|bb;
                 }
                 v.oargb=0;
 #ifndef pvr_prim
@@ -463,11 +472,11 @@ static void build_torch_cookie(void){
             float dx=((float)x-63.5f)*(1.0f/62.0f);
             float r2=dx*dx+dy*dy,r=fsqrt(r2);
             float val=0.0f;
-            if(r<0.96f){
-                float t=1.0f-r/0.96f;
-                /* Smooth diffuse Gaussian-like radial falloff + subtle flashlight lens ring */
-                float core=t*t*(1.05f+0.30f*t);
-                float ring=expf(-((r-0.68f)*(r-0.68f))/0.012f)*0.16f;
+            if(r<0.97f){
+                float t=1.0f-r/0.97f;
+                /* Bright, wide, smooth diffuse circular flashlight beam + subtle outer lens ring */
+                float core=powf(t,1.35f)*1.12f;
+                float ring=expf(-((r-0.72f)*(r-0.72f))/0.014f)*0.14f;
                 val=clamp(core+ring,0.0f,1.0f);
             }
             if(x==0||y==0||x==127||y==127)val=0.0f;
@@ -488,7 +497,7 @@ static void build_torch_cookie(void){
         c.blend.src=PVR_BLEND_DESTCOLOR;
         c.blend.dst=PVR_BLEND_ONE;
         pvr_poly_compile(&torch_hdr,&c);
-        c.blend.src=PVR_BLEND_SRCALPHA;
+        c.blend.src=PVR_BLEND_ONE;
         c.blend.dst=PVR_BLEND_ONE;
         pvr_poly_compile(&torch_glow_hdr,&c);
     }
